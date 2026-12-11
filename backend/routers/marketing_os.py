@@ -1000,8 +1000,11 @@ async def get_creator_stats(talent_id: str, db: Session = Depends(get_db)):
     revision = [g for g in gigs if g.status == "revision_requested"]
     in_review = [g for g in gigs if g.status == "ai_approved"]
 
-    total_earnings = sum(g.budget for g in completed)
-    pending_payout = sum(g.budget for g in in_review)
+    # Only merchant-approved work is cleared (must match the withdraw endpoint);
+    # AI-approved work awaiting the merchant is shown as pending.
+    cleared_gigs = [g for g in gigs if g.status in ("merchant_approved", "paid")]
+    total_earnings = sum(g.budget or 0.0 for g in cleared_gigs)
+    pending_payout = sum(g.budget or 0.0 for g in in_review)
 
     account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == (talent.id if talent else talent_id)).first()
     total_withdrawn = account.total_withdrawn if account else 0.0
@@ -1702,6 +1705,9 @@ async def update_autonomy_settings(user_id: str, req: UpdateAutonomyRequest, db:
 
 class CreatorWithdrawRequest(BaseModel):
     amount: float
+    # Email of the signed-in user making the request (set server-side by the web app).
+    # Must match the talent profile, so nobody can withdraw another creator's earnings.
+    requester_email: Optional[str] = None
     payout_method: Optional[str] = "bank" # "bank" | "crypto"
     bank_name: Optional[str] = None
     bank_code: Optional[str] = None
@@ -1778,97 +1784,114 @@ async def _run_creator_gig_arbitration(
 @router.post("/creator/{talent_id}/withdraw")
 async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest, db: Session = Depends(get_db)):
     """
-    Tier 6: Dual-rail payout withdrawal for creators & specialists.
-    Supports instant Web3 USDC (Base / Polygon) alongside Paystack bank transfers.
+    Withdraw a creator's cleared earnings to their bank via Paystack.
+
+    - Only the creator themself (matched by email) can withdraw.
+    - The amount is reserved (total_withdrawn incremented) under a row lock
+      before calling Paystack and returned if the transfer is not accepted,
+      so concurrent requests cannot overdraw.
+    - USDC payouts are refused until a real on-chain transfer exists.
     """
+    if req.amount is None or req.amount <= 0:
+        raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
+    if req.payout_method == "crypto":
+        raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")
+
     talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == talent_id).first()
     if not talent:
-        raise HTTPException(status_code=404, detail="Talent not found")
+        raise HTTPException(status_code=404, detail="Creator profile not found")
+    if not req.requester_email or (talent.email or "").strip().lower() != req.requester_email.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only withdraw your own earnings.")
 
+    amount = round(float(req.amount), 2)
+
+    # Ensure the payout account row exists, then lock it.
+    if not db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first():
+        db.add(TalentPayoutAccountDB(talent_id=talent_id, total_withdrawn=0.0, status="pending"))
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()  # created concurrently
+
+    account = (
+        db.query(TalentPayoutAccountDB)
+        .filter(TalentPayoutAccountDB.talent_id == talent_id)
+        .with_for_update()
+        .first()
+    )
     gigs = db.query(WorkOrderGigDB).filter(
         WorkOrderGigDB.assigned_talent_id == talent_id,
-        WorkOrderGigDB.status.in_(["merchant_approved", "paid", "ai_approved"])
+        WorkOrderGigDB.status.in_(["merchant_approved", "paid"]),
     ).all()
-    total_earnings = sum(g.budget for g in gigs)
-
-    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first()
-    total_withdrawn = account.total_withdrawn if account else 0.0
-    cleared_balance = max(0.0, total_earnings - total_withdrawn)
-
-    if req.amount <= 0:
-        raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
-    if req.amount > cleared_balance:
+    total_earnings = sum(g.budget or 0.0 for g in gigs)
+    cleared_balance = max(0.0, total_earnings - (account.total_withdrawn or 0.0))
+    if amount > cleared_balance:
+        db.rollback()
         raise HTTPException(status_code=400, detail=f"Insufficient cleared balance. Available: ₦{cleared_balance:,.0f}")
 
-    if not account:
-        account = TalentPayoutAccountDB(
-            talent_id=talent_id,
-            total_withdrawn=0.0,
-            status="verified"
+    account_name = req.account_name or account.account_name
+    account_number = req.account_number or account.account_number
+    bank_code = req.bank_code or account.bank_code
+    if not account_name or not account_number or not bank_code:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Bank account details are required")
+
+    bank_changed = account_number != account.account_number or bank_code != account.bank_code
+    recipient_code = None if bank_changed else account.paystack_recipient_code
+
+    # Reserve.
+    account.total_withdrawn = round((account.total_withdrawn or 0.0) + amount, 2)
+    db.commit()
+
+    def _release_reservation() -> None:
+        acc = (
+            db.query(TalentPayoutAccountDB)
+            .filter(TalentPayoutAccountDB.talent_id == talent_id)
+            .with_for_update()
+            .first()
         )
-        db.add(account)
+        if acc:
+            acc.total_withdrawn = round(max(0.0, (acc.total_withdrawn or 0.0) - amount), 2)
+            db.commit()
 
-    if req.payout_method == "crypto":
-        if not req.crypto_address or len(req.crypto_address) < 10:
-            raise HTTPException(status_code=400, detail="Valid EVM wallet address is required")
-
-        account.total_withdrawn = (account.total_withdrawn or 0.0) + req.amount
-        account.crypto_wallet_address = req.crypto_address
-        account.crypto_network = req.crypto_network or "base"
-        account.preferred_rail = "crypto"
-        db.commit()
-
-        import hashlib
-        tx_hash = "0x" + hashlib.sha256(f"{talent_id}{time.time()}{req.amount}".encode()).hexdigest()
-        usdc_amount = round(req.amount / 1500.0, 2)
-
-        return {
-            "ok": True,
-            "withdrawn": req.amount,
-            "remaining_balance": max(0.0, cleared_balance - req.amount),
-            "payout_method": "crypto",
-            "crypto_address": req.crypto_address,
-            "crypto_network": req.crypto_network or "base",
-            "usdc_amount": usdc_amount,
-            "tx_hash": tx_hash,
-            "message": f"USDC payout of ₦{req.amount:,.0f} (~${usdc_amount:,.2f} USDC) dispatched to {req.crypto_address[:8]}... on {req.crypto_network or 'Base'} network."
-        }
-    else:
-        # Bank transfer via Paystack
-        account_name = req.account_name or account.account_name or talent.name
-        account_number = req.account_number or account.account_number
-        bank_code = req.bank_code or account.bank_code
-
-        if not account_number or not bank_code:
-            raise HTTPException(status_code=400, detail="Bank account details and bank code are required")
-
-        recipient_code = account.paystack_recipient_code
+    try:
         if not recipient_code:
             recipient = await paystack.create_transfer_recipient(account_name, account_number, bank_code)
             if not recipient:
-                raise HTTPException(status_code=502, detail="Could not verify bank account with Paystack.")
+                _release_reservation()
+                raise HTTPException(status_code=502, detail="We could not verify this bank account. Check the details and try again.")
             recipient_code = recipient["recipient_code"]
-            account.paystack_recipient_code = recipient_code
+        transfer = await paystack.initiate_transfer(
+            amount, recipient_code, reason="MoniGrot creator earnings", reference=f"cw_{uuid.uuid4().hex}"
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        _release_reservation()
+        raise
+    if not transfer:
+        _release_reservation()
+        raise HTTPException(status_code=502, detail="The bank transfer could not be started. Your balance was not deducted.")
 
-        transfer = await paystack.initiate_transfer(req.amount, recipient_code, reason=f"Dima creator withdrawal for {talent.name}")
-        if not transfer:
-            raise HTTPException(status_code=502, detail="Paystack could not process transfer. Balance not deducted.")
+    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first()
+    account.paystack_recipient_code = recipient_code
+    account.bank_name = req.bank_name or account.bank_name
+    account.bank_code = bank_code
+    account.account_number = account_number
+    account.account_name = account_name
+    account.preferred_rail = "bank"
+    account.status = "verified"
+    db.commit()
 
-        account.total_withdrawn = (account.total_withdrawn or 0.0) + req.amount
-        account.bank_name = req.bank_name or account.bank_name
-        account.account_number = account_number
-        account.account_name = account_name
-        account.preferred_rail = "bank"
-        db.commit()
-
-        return {
-            "ok": True,
-            "withdrawn": req.amount,
-            "remaining_balance": max(0.0, cleared_balance - req.amount),
-            "payout_method": "bank",
-            "message": f"₦{req.amount:,.0f} sent to {account.bank_name or 'Bank'} ({account_number}) — Transfer initiated.",
-            "paystack_status": transfer.get("status")
-        }
+    return {
+        "ok": True,
+        "withdrawn": amount,
+        "remaining_balance": max(0.0, cleared_balance - amount),
+        "payout_method": "bank",
+        "reference": transfer.get("reference"),
+        "paystack_status": transfer.get("status"),
+        "message": f"₦{amount:,.0f} is on its way to {account.bank_name or 'your bank'} ({account_number}).",
+    }
 
 @router.post("/gig/{gig_id}/appeal")
 async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session = Depends(get_db)):
