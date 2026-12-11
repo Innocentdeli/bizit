@@ -1,6 +1,8 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from auth.internal import require_internal_caller
+from sqlalchemy.exc import IntegrityError
+from organism.payout_policy import network_payouts_enabled, PAYOUTS_PAUSED_MESSAGE
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text, func
 from sqlalchemy.ext.declarative import declarative_base
@@ -776,17 +778,9 @@ def respond_partnership(partnership_id: str, req: PartnershipRespondRequest, db:
 
 @router.post("/partnerships/{partnership_id}/deposit-escrow", dependencies=[Depends(require_internal_caller)])
 def deposit_partnership_escrow(partnership_id: str, req: PartnershipDepositEscrowRequest, db: Session = Depends(get_db)):
-    p = db.query(CrossBusinessPartnershipDB).filter(CrossBusinessPartnershipDB.id == partnership_id).first()
-    if not p:
-        raise HTTPException(status_code=404, detail="Partnership pact not found")
-
-    if req.amount <= 0:
-        raise HTTPException(status_code=400, detail="Deposit amount must be positive")
-
-    p.escrow_deposit += req.amount
-    db.commit()
-    db.refresh(p)
-    return {"ok": True, "escrowDeposit": p.escrow_deposit, "partnershipId": p.id}
+    # Partnership escrow had no payment behind it: the balance was just a number
+    # the caller supplied, and referrals then paid commission out of it.
+    raise HTTPException(status_code=503, detail="Adding funds to a partnership isn't available yet.")
 
 @router.post("/partnerships/referral", dependencies=[Depends(require_internal_caller)])
 def record_partnership_referral(req: PartnershipReferralRecord, db: Session = Depends(get_db)):
@@ -798,24 +792,9 @@ def record_partnership_referral(req: PartnershipReferralRecord, db: Session = De
         raise HTTPException(status_code=404, detail="Active partnership pact not found for this referral code")
 
     commission = round(req.order_amount * (pact.commission_rate / 100.0), 2)
+    # Commission is recorded as owed, not paid: order amounts on this endpoint
+    # are reported by the referral page, and partnership escrow is not funded.
     settled_from_escrow = False
-
-    # Trustless settlement: If pact escrow holds sufficient liquidity, disburse immediately to referring merchant wallet
-    if pact.escrow_deposit >= commission:
-        pact.escrow_deposit -= commission
-        settled_from_escrow = True
-        
-        # Credit the referring merchant's cleared wallet
-        wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == pact.initiator_user_id).first()
-        if not wallet:
-            wallet = DistributorWalletDB(
-                id=f"wallet_{uuid.uuid4().hex[:10]}",
-                user_id=pact.initiator_user_id,
-                cleared_balance=commission,
-            )
-            db.add(wallet)
-        else:
-            wallet.cleared_balance += commission
 
     pact.total_referrals += 1
     pact.total_revenue += req.order_amount
@@ -828,8 +807,8 @@ def record_partnership_referral(req: PartnershipReferralRecord, db: Session = De
     _create_notification(
         db,
         user_id=pact.initiator_user_id,
-        title="Cross-Brand Referral Commission Earned",
-        message=f"Earned ₦{commission:,.2f} commission from partner order of ₦{req.order_amount:,.2f}! {'Settled from Escrow' if settled_from_escrow else 'Pending settlement'}.",
+        title="Referral recorded",
+        message=f"A partner customer used your referral code. Commission of ₦{commission:,.2f} is recorded and pending settlement.",
         notif_type="payout_received",
         role="merchant",
         link_url="/portal/network",
@@ -1233,6 +1212,9 @@ def distribute_syndicate_payout(syndicate_id: str, req: SyndicateDistributeReque
     if not syndicate:
         raise HTTPException(status_code=404, detail="Syndicate not found")
 
+    # This credited member wallets with any posted amount, with no funded source.
+    raise HTTPException(status_code=503, detail="Syndicate payouts aren't available yet.")
+
     if req.payout_amount <= 0:
         raise HTTPException(status_code=400, detail="Payout amount must be positive")
 
@@ -1442,6 +1424,18 @@ class BountyInvitationDB(Base):
     status          = Column(String, default="pending") # pending | accepted | declined
     created_at      = Column(DateTime, default=datetime.utcnow)
     responded_at    = Column(DateTime, nullable=True)
+
+class NetworkEscrowDepositDB(Base):
+    """One row per verified Paystack escrow payment credited to a bounty.
+    The unique reference makes crediting idempotent."""
+    __tablename__ = "network_escrow_deposits"
+    id         = Column(String, primary_key=True, default=lambda: f"esd_{uuid.uuid4().hex[:12]}")
+    reference  = Column(String, nullable=False, unique=True, index=True)
+    user_id    = Column(String, nullable=False, index=True)
+    bounty_id  = Column(String, nullable=False, index=True)
+    amount     = Column(Float, nullable=False)
+    currency   = Column(String, default="NGN")
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(bind=engine)
 
@@ -1989,6 +1983,7 @@ SEED_BOUNTIES = [
 ]
 
 def _ensure_seed_bounties(db: Session):
+    return  # invented demo bounties are no longer seeded
     existing_titles = {t for (t,) in db.query(CampaignBountyDB.title).all()}
     missing = [b for b in SEED_BOUNTIES if b["title"] not in existing_titles]
     if missing:
@@ -2087,8 +2082,9 @@ def create_bounty(req: CreateBountyRequest, db: Session = Depends(get_db)):
         payout_amount=req.payout_amount,
         is_percentage=req.is_percentage,
         product_price=req.product_price,
-        escrow_total=req.escrow_deposit,
-        escrow_remaining=req.escrow_deposit,
+        # Escrow only comes from verified payments via /escrow/deposit.
+        escrow_total=0.0,
+        escrow_remaining=0.0,
         currency=req.currency or "NGN",
         min_reputation_tier=req.min_reputation_tier or "bronze",
         webhook_url=req.webhook_url,
@@ -2098,14 +2094,11 @@ def create_bounty(req: CreateBountyRequest, db: Session = Depends(get_db)):
         target_audience=req.target_audience or "{}",
         destination_url=req.destination_url,
         requirements=req.requirements,
-        status="active"
+        status="awaiting_funding"
     )
     db.add(bounty)
     db.commit()
     db.refresh(bounty)
-
-    # Tier 4: Autonomous Proactive Matchmaker dispatches smart invites to top-accuracy Gold & Diamond VIPs
-    invites = _auto_dispatch_bounty_invites(bounty, db)
 
     return {
         "ok": True,
@@ -2113,7 +2106,8 @@ def create_bounty(req: CreateBountyRequest, db: Session = Depends(get_db)):
         "title": bounty.title,
         "requires_stake": bounty.requires_stake,
         "stake_amount": bounty.stake_amount,
-        "invitations_dispatched": len(invites),
+        "status": bounty.status,
+        "invitations_dispatched": 0,
     }
 
 @router.get("/bounties")
@@ -2553,38 +2547,55 @@ class EscrowDepositRequest(BaseModel):
 @router.post("/escrow/deposit", dependencies=[Depends(require_internal_caller)])
 def record_escrow_deposit(req: EscrowDepositRequest, db: Session = Depends(get_db)):
     """
-    Records an incoming escrow deposit into the PostgreSQL ledger.
-    Increases escrow_total and escrow_remaining on the target bounty/project.
+    Credits a bounty's escrow with a payment the Next.js server has already
+    verified with Paystack. Idempotent by reference; only the bounty's owner
+    can fund it.
     """
-    target_bounty = None
-    if req.bounty_id:
-        target_bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == req.bounty_id).first()
-        if target_bounty:
-            target_bounty.escrow_total = (target_bounty.escrow_total or 0.0) + req.amount
-            target_bounty.escrow_remaining = (target_bounty.escrow_remaining or 0.0) + req.amount
-            if target_bounty.status == "exhausted":
-                target_bounty.status = "active"
+    if not req.bounty_id or not req.reference or req.amount is None or req.amount <= 0:
+        raise HTTPException(status_code=400, detail="bounty_id, reference and a positive amount are required")
 
-    # Also log notification
+    existing = db.query(NetworkEscrowDepositDB).filter(NetworkEscrowDepositDB.reference == req.reference).first()
+    if existing:
+        bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == existing.bounty_id).first()
+        return {"ok": True, "credited": False, "reference": req.reference, "bounty_id": existing.bounty_id,
+                "bounty_escrow_remaining": bounty.escrow_remaining if bounty else None}
+
+    bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == req.bounty_id).with_for_update().first()
+    if not bounty:
+        raise HTTPException(status_code=404, detail="Bounty not found")
+    if bounty.user_id != req.user_id:
+        raise HTTPException(status_code=403, detail="You can only fund your own campaigns.")
+
+    db.add(NetworkEscrowDepositDB(reference=req.reference, user_id=req.user_id, bounty_id=bounty.id,
+                                  amount=req.amount, currency=req.currency or "NGN"))
+    bounty.escrow_total = (bounty.escrow_total or 0.0) + req.amount
+    bounty.escrow_remaining = (bounty.escrow_remaining or 0.0) + req.amount
+    newly_live = bounty.status in ("awaiting_funding", "exhausted")
+    if newly_live:
+        bounty.status = "active"
+
     _create_notification(
         db=db,
         user_id=req.user_id,
-        title="Escrow Deposit Confirmed 🔒",
-        message=f"₦{req.amount:,.0f} successfully locked into escrow (Ref: {req.reference}).",
+        title="Campaign funded",
+        message=f"₦{req.amount:,.0f} is now held for '{bounty.title}'.",
         notif_type="info",
-        role="merchant"
+        role="merchant",
     )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()  # a concurrent call credited this reference first
+        return {"ok": True, "credited": False, "reference": req.reference, "bounty_id": bounty.id}
 
-    db.commit()
-    return {
-        "ok": True,
-        "reference": req.reference,
-        "amount": req.amount,
-        "bounty_id": req.bounty_id,
-        "project_id": req.project_id,
-        "status": "locked",
-        "bounty_escrow_remaining": target_bounty.escrow_remaining if target_bounty else None
-    }
+    if newly_live:
+        try:
+            _auto_dispatch_bounty_invites(bounty, db)
+        except Exception as e:
+            logger.warning(f"[escrow] invite dispatch failed for {bounty.id}: {e}")
+
+    return {"ok": True, "credited": True, "reference": req.reference, "bounty_id": bounty.id,
+            "bounty_escrow_remaining": bounty.escrow_remaining}
 
 @router.post("/escrow/auto-release/process", dependencies=[Depends(require_internal_caller)])
 def process_auto_releases(db: Session = Depends(get_db)):
@@ -3298,6 +3309,8 @@ async def request_withdrawal(req: WithdrawRequest, db: Session = Depends(get_db)
     """
     if req.amount is None or req.amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
+    if not network_payouts_enabled():
+        raise HTTPException(status_code=503, detail=PAYOUTS_PAUSED_MESSAGE)
 
     if req.payout_method == "crypto":
         raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")

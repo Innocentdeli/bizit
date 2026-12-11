@@ -3,6 +3,7 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from auth.internal import require_internal_caller
+from organism.payout_policy import network_payouts_enabled, PAYOUTS_PAUSED_MESSAGE
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text
@@ -215,6 +216,7 @@ SEED_TALENT = [
 ]
 
 def _ensure_seed_talent(db: Session):
+    return  # invented demo specialists are no longer seeded
     """Backfills any seed talent not yet present (by email), rather than only seeding an empty table —
     otherwise growing SEED_TALENT never reaches a DB that was already seeded from an earlier, shorter list."""
     existing_emails = {e for (e,) in db.query(WorkforceTalentDB.email).all()}
@@ -1817,6 +1819,8 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
     """
     if req.amount is None or req.amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
+    if not network_payouts_enabled():
+        raise HTTPException(status_code=503, detail=PAYOUTS_PAUSED_MESSAGE)
     if req.payout_method == "crypto":
         raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")
 
