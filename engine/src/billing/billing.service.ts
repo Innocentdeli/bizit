@@ -4,6 +4,23 @@ import { StripeService } from './providers/stripe.service';
 import { PaystackService } from './providers/paystack.service';
 import { FlutterwaveService } from './providers/flutterwave.service';
 
+/**
+ * Current subscription plans (decided 2026-12-11). Naira first, via Paystack;
+ * US dollars via Stripe. Keep in step with dima/src/lib/plans.ts.
+ * The marketplace fee (Starter 10%, Growth 5%) is charged on creator and
+ * bounty payments, not here. Enterprise is agreed per customer.
+ */
+const CURRENT_PLANS = [
+  { name: 'Starter', price: 15000, currency: 'ngn', interval: 'month', description: 'For new and small businesses getting their first steady customers.' },
+  { name: 'Starter', price: 15, currency: 'usd', interval: 'month', description: 'For new and small businesses getting their first steady customers.' },
+  { name: 'Growth', price: 40000, currency: 'ngn', interval: 'month', description: 'For businesses running several campaigns with a team of creators.' },
+  { name: 'Growth', price: 35, currency: 'usd', interval: 'month', description: 'For businesses running several campaigns with a team of creators.' },
+] as const;
+
+function isCurrentPlan(plan: { name: string; currency: string; interval: string }): boolean {
+  return CURRENT_PLANS.some((p) => p.name === plan.name && p.currency === plan.currency && p.interval === plan.interval);
+}
+
 @Injectable()
 export class BillingService {
   private readonly logger = new Logger(BillingService.name);
@@ -18,38 +35,32 @@ export class BillingService {
   // ─── Plans ──────────────────────────────────────────────────────────────────
 
   async getPlans() {
-    const plans = await this.prisma.subscriptionPlan.findMany({ orderBy: { price: 'asc' } });
+    const plans = await this.prisma.subscriptionPlan.findMany({
+      where: { OR: CURRENT_PLANS.map((p) => ({ name: p.name, currency: p.currency, interval: p.interval })) },
+      orderBy: { price: 'asc' },
+    });
     return plans.map(p => ({ ...p, features: JSON.parse(p.features) }));
   }
 
+  /**
+   * Makes sure the current plans exist with the current prices. Runs on every
+   * start, so a price change here reaches existing databases. Older plans are
+   * left in place (existing subscriptions point at them) but are no longer
+   * listed or sold.
+   */
   async seedDefaultPlans() {
-    const count = await this.prisma.subscriptionPlan.count();
-    if (count > 0) return;
-    await this.prisma.subscriptionPlan.createMany({
-      data: [
-        {
-          name: 'Starter', price: 0, currency: 'usd', interval: 'month',
-          description: 'Perfect for individuals and small teams.',
-          features: JSON.stringify(['5 Campaigns', '10 Reports/month', 'Community Access', '1GB Storage']),
-        },
-        {
-          name: 'Growth', price: 49, currency: 'usd', interval: 'month',
-          description: 'For growing marketing teams.',
-          features: JSON.stringify(['Unlimited Campaigns', '100 Reports/month', 'AI Insights', '10GB Storage', 'Priority Support', 'White-label Reports']),
-        },
-        {
-          name: 'Scale', price: 149, currency: 'usd', interval: 'month',
-          description: 'For agencies and large teams.',
-          features: JSON.stringify(['Everything in Growth', 'Unlimited Reports', 'Custom Integrations', 'Dedicated Account Manager', 'SLA Guarantee', 'Multi-workspace']),
-        },
-        {
-          name: 'Growth Annual', price: 470, currency: 'usd', interval: 'year',
-          description: 'Growth plan — billed annually (save 20%).',
-          features: JSON.stringify(['Everything in Growth', 'Annual billing discount', 'Priority onboarding']),
-        },
-      ],
-    });
-    this.logger.log('Seeded default subscription plans.');
+    for (const p of CURRENT_PLANS) {
+      const existing = await this.prisma.subscriptionPlan.findFirst({
+        where: { name: p.name, currency: p.currency, interval: p.interval },
+      });
+      const data = { ...p, features: JSON.stringify([]) };
+      if (existing) {
+        await this.prisma.subscriptionPlan.update({ where: { id: existing.id }, data });
+      } else {
+        await this.prisma.subscriptionPlan.create({ data });
+      }
+    }
+    this.logger.log('Subscription plans are up to date.');
   }
 
   // ─── Subscription ────────────────────────────────────────────────────────────
@@ -90,7 +101,14 @@ export class BillingService {
     cancelUrl: string;
   }) {
     const plan = await this.prisma.subscriptionPlan.findUnique({ where: { id: opts.planId } });
-    if (!plan) throw new NotFoundException('Plan not found.');
+    if (!plan || !isCurrentPlan(plan)) throw new NotFoundException('Plan not found.');
+    // Naira plans are paid with Paystack, US-dollar plans with Stripe.
+    const expectedProvider = plan.currency === 'ngn' ? 'paystack' : 'stripe';
+    if (opts.provider !== expectedProvider) {
+      throw new BadRequestException(
+        plan.currency === 'ngn' ? 'Naira plans are paid with Paystack.' : 'US-dollar plans are paid by card with Stripe.',
+      );
+    }
 
     let finalPrice = plan.price;
     let coupon: any = null;
