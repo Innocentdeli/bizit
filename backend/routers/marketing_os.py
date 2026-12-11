@@ -672,10 +672,10 @@ async def get_user_projects(user_id: str, db: Session = Depends(get_db)):
         })
     return {"projects": res}
 
-@router.get("/project/{project_id}")
-async def get_project_detail(project_id: str, db: Session = Depends(get_db)):
+@router.get("/project/{project_id}", dependencies=[Depends(require_internal_caller)])
+async def get_project_detail(project_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == project_id).first()
-    if not project:
+    if not project or project.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Project not found")
 
     gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.project_id == project.id).all()
@@ -996,19 +996,22 @@ async def submit_gig_deliverable(gig_id: str, req: SubmitGigRequest, db: Session
     db.commit()
     return {"status": "submitted", "gig_id": gig.id, "gig_status": gig.status, "ai_audit": audit}
 
-@router.post("/gig/{gig_id}/claim")
+@router.post("/gig/{gig_id}/claim", dependencies=[Depends(require_internal_caller)])
 async def claim_work_order_gig(gig_id: str, req: ClaimGigRequest, db: Session = Depends(get_db)):
     gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).first()
     if not gig:
         raise HTTPException(status_code=404, detail="Work order gig not found")
-    if gig.assigned_talent_id and gig.assigned_talent_id != req.talent_id:
-        raise HTTPException(status_code=400, detail="This gig is already claimed by another specialist.")
 
+    # talent_email is the signed-in user's email, set by the Next server.
     talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == req.talent_id).first()
-    if not talent and req.talent_email:
-        talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.email.ilike(req.talent_email)).first()
+    if not talent or not req.talent_email or (talent.email or "").strip().lower() != req.talent_email.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only claim work for your own creator profile.")
+    if gig.assigned_talent_id and gig.assigned_talent_id != talent.id:
+        raise HTTPException(status_code=409, detail="This gig is already claimed by another specialist.")
+    if gig.status not in ("open", "in_progress", None):
+        raise HTTPException(status_code=409, detail="This gig is no longer open.")
 
-    gig.assigned_talent_id = req.talent_id if not talent else talent.id
+    gig.assigned_talent_id = talent.id
     gig.status = "in_progress"
     db.commit()
     db.refresh(gig)
@@ -1094,14 +1097,14 @@ async def get_autonomy_settings(user_id: str, db: Session = Depends(get_db)):
 
 # ?? Item 8: ROI Tracker & Marketing Efficiency Score ??????????????????????????
 
-@router.get("/project/{project_id}/roi")
-async def get_project_roi(project_id: str, db: Session = Depends(get_db)):
+@router.get("/project/{project_id}/roi", dependencies=[Depends(require_internal_caller)])
+async def get_project_roi(project_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     """
     Computes Marketing ROI, Efficiency Score, and Channel Performance summary
     for a completed or active Marketing OS project.
     """
     project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == project_id).first()
-    if not project:
+    if not project or project.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Project not found")
 
     gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.project_id == project_id).all()
@@ -1255,11 +1258,11 @@ async def get_strategy_drafts(user_id: str, db: Session = Depends(get_db)):
         ]
     }
 
-@router.get("/strategy/draft/{draft_id}")
-async def get_strategy_draft(draft_id: str, db: Session = Depends(get_db)):
+@router.get("/strategy/draft/{draft_id}", dependencies=[Depends(require_internal_caller)])
+async def get_strategy_draft(draft_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     """Load a specific strategy draft (including full synthesized plan)."""
     draft = db.query(StrategyDraftDB).filter(StrategyDraftDB.id == draft_id).first()
-    if not draft:
+    if not draft or draft.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Draft not found")
     plan = {}
     try:
@@ -1279,11 +1282,11 @@ async def get_strategy_draft(draft_id: str, db: Session = Depends(get_db)):
         "created_at": draft.created_at.isoformat() if draft.created_at else None,
     }
 
-@router.delete("/strategy/draft/{draft_id}")
-async def delete_strategy_draft(draft_id: str, db: Session = Depends(get_db)):
+@router.delete("/strategy/draft/{draft_id}", dependencies=[Depends(require_internal_caller)])
+async def delete_strategy_draft(draft_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     """Delete a strategy draft after it has been launched or abandoned."""
     draft = db.query(StrategyDraftDB).filter(StrategyDraftDB.id == draft_id).first()
-    if not draft:
+    if not draft or draft.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Draft not found")
     db.delete(draft)
     db.commit()

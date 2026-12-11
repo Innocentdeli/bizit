@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from auth.internal import require_internal_caller
 from sqlalchemy.exc import IntegrityError
 from organism.payout_policy import network_payouts_enabled, PAYOUTS_PAUSED_MESSAGE
@@ -460,10 +460,16 @@ def get_user_goals(user_id: str, db: Session = Depends(get_db)):
     goals = db.query(MarketGoalDB).filter(MarketGoalDB.user_id == user_id).order_by(MarketGoalDB.created_at.desc()).all()
     return {"goals": [_goal_to_dict(g, db, include_related=False) for g in goals]}
 
-@router.get("/goal/{goal_id}")
-def get_goal(goal_id: str, db: Session = Depends(get_db)):
+def _owned_goal_or_404(db: Session, goal_id: str, requester_user_id: str) -> "MarketGoalDB":
     g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
-    if not g:
+    if not g or g.user_id != requester_user_id:
+        raise HTTPException(status_code=404, detail="Goal not found")
+    return g
+
+@router.get("/goal/{goal_id}", dependencies=[Depends(require_internal_caller)])
+def get_goal(goal_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
+    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
+    if not g or g.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Goal not found")
     return _goal_to_dict(g, db, include_related=True)
 
@@ -510,10 +516,10 @@ def record_metric(goal_id: str, req: MetricRequest, db: Session = Depends(get_db
     db.commit()
     return {"ok": True, "cac": round(cac, 2)}
 
-@router.get("/goal/{goal_id}/reallocation-signals")
-def reallocation_signals(goal_id: str, db: Session = Depends(get_db)):
+@router.get("/goal/{goal_id}/reallocation-signals", dependencies=[Depends(require_internal_caller)])
+def reallocation_signals(goal_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
-    if not g:
+    if not g or g.user_id != requester_user_id:
         raise HTTPException(status_code=404, detail="Goal not found")
     allocations = db.query(GoalAllocationDB).filter(GoalAllocationDB.goal_id == goal_id, GoalAllocationDB.status == "active").all()
     ceiling = g.cac_ceiling if g.cac_ceiling > 0 else 1
@@ -563,21 +569,26 @@ def reallocate(goal_id: str, req: ReallocateRequest, db: Session = Depends(get_d
     db.commit()
     return {"ok": True, "applied": len(req.actions)}
 
-@router.get("/opportunities/{goal_id}")
-def get_opportunities(goal_id: str, db: Session = Depends(get_db)):
+@router.get("/opportunities/{goal_id}", dependencies=[Depends(require_internal_caller)])
+def get_opportunities(goal_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
+    _owned_goal_or_404(db, goal_id, requester_user_id)
     opps = db.query(DistributionOpportunityDB).filter(
         DistributionOpportunityDB.goal_id == goal_id
     ).order_by(DistributionOpportunityDB.match_score.desc()).all()
     return {"opportunities": [_opp_to_dict(o) for o in opps]}
 
-@router.post("/opportunities/{opportunity_id}/accept")
-def accept_opportunity(opportunity_id: str, db: Session = Depends(get_db)):
+@router.post("/opportunities/{opportunity_id}/accept", dependencies=[Depends(require_internal_caller)])
+def accept_opportunity(opportunity_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     opp = db.query(DistributionOpportunityDB).filter(DistributionOpportunityDB.id == opportunity_id).first()
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
+    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == opp.goal_id).first()
+    if not g or g.user_id != requester_user_id:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    if opp.status == "accepted":
+        raise HTTPException(status_code=409, detail="This opportunity was already accepted.")
     opp.status = "accepted"
     # Create allocation from opportunity
-    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == opp.goal_id).first()
     default_budget = round(g.budget_total * 0.15, 0) if g else 0
     alloc = GoalAllocationDB(
         id=str(uuid.uuid4()), goal_id=opp.goal_id,
