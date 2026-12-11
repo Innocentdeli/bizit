@@ -256,6 +256,7 @@ class CreateProjectRequest(BaseModel):
 class ResolveGateRequest(BaseModel):
     action: str
     note: Optional[str] = None
+    requester_user_id: str  # session user from the Next.js server; must own the gate
 
 class SubmitGigRequest(BaseModel):
     deliverable_url: str
@@ -732,50 +733,71 @@ async def get_project_detail(project_id: str, db: Session = Depends(get_db)):
         ],
     }
 
-async def _execute_gig_payout(db: Session, gate: "ApprovalGateDB") -> Dict[str, Any]:
-    """
-    Real money movement via Paystack Transfers when approving a specific,
-    AI-audited deliverable's payout gate. Fails closed and honestly reports
-    why whenever a real transfer can't be sent — never marks a gig "paid"
-    without a confirmed transfer.
-    """
-    gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gate.gig_id).first()
-    if not gig or not gig.assigned_talent_id:
-        return {"sent": False, "reason": "No assigned talent on this gig."}
 
-    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == gig.assigned_talent_id).first()
-    if not account or account.status != "verified" or not account.paystack_recipient_code:
-        gig.status = "payout_pending_bank_details"
-        return {"sent": False, "reason": "Talent has no verified payout account on file."}
+# A gig's budget becomes withdrawable by its creator once the merchant (or
+# arbitration) approves it; the creator then withdraws through the locked,
+# idempotent /creator/{id}/withdraw flow. There is no direct transfer on approval.
+# Legacy rows: "paid" gigs were transferred directly and must never count again;
+# "payout_pending_bank_details" / "payout_failed" were approved but never sent.
+CLEARED_GIG_STATUSES = ("merchant_approved", "payout_pending_bank_details", "payout_failed")
+FINAL_GIG_STATUSES = CLEARED_GIG_STATUSES + ("paid",)
 
-    result = await paystack.initiate_transfer(gate.cost_amount, account.paystack_recipient_code, reason=f"Dima gig payout: {gig.title}")
-    if result:
-        gig.status = "paid"
-        return {"sent": True, "transfer_code": result.get("transfer_code"), "paystack_status": result.get("status")}
-    gig.status = "payout_failed"
-    return {"sent": False, "reason": "Paystack transfer failed or PAYSTACK_SECRET_KEY is not configured."}
+
+def _clear_gig_for_payout(db: Session, gig: "WorkOrderGigDB") -> None:
+    """Approve a gig: its budget joins the creator's cleared balance and any
+    open payout gate for it is closed so it can't be approved a second time."""
+    gig.status = "merchant_approved"
+    now = datetime.utcnow()
+    gates = db.query(ApprovalGateDB).filter(
+        ApprovalGateDB.gig_id == gig.id,
+        ApprovalGateDB.status == "pending_merchant",
+    ).with_for_update().all()
+    project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gig.project_id).first()
+    for gate in gates:
+        gate.status = "approved"
+        gate.reviewed_at = now
+        if project:
+            project.budget_spent = (project.budget_spent or 0.0) + (gate.cost_amount or 0.0)
+    if project:
+        all_gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.project_id == project.id).all()
+        pending = [g for g in all_gigs if g.id != gig.id and g.status not in FINAL_GIG_STATUSES + ("ai_approved",)]
+        if not pending and project.current_stage in ("RESOURCE", "CREATE"):
+            project.current_stage = "APPROVE"
+
 
 @router.post("/gate/{gate_id}/resolve", dependencies=[Depends(require_internal_caller)])
 async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Session = Depends(get_db)):
-    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).first()
+    if req.action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Choose approve or reject.")
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
     if not gate:
-        raise HTTPException(status_code=404, detail="Approval gate not found")
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if gate.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only resolve your own approvals.")
+    if gate.status != "pending_merchant":
+        raise HTTPException(status_code=409, detail="This approval has already been resolved.")
 
-    gate.status = "approved" if req.action == "approve" else "rejected"
-    gate.reviewed_at = datetime.utcnow()
-
-    project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gate.project_id).first()
-    if project and req.action == "approve":
-        if project.current_stage == "APPROVE":
-            project.current_stage = "EXECUTE"
-        project.budget_spent += gate.cost_amount
-
-    payout = None
     if req.action == "approve" and gate.action_type == "approve_gig_payout" and gate.gig_id:
-        payout = await _execute_gig_payout(db, gate)
+        gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gate.gig_id).with_for_update().first()
+        if gig and gig.status not in FINAL_GIG_STATUSES:
+            _clear_gig_for_payout(db, gig)  # also closes this gate and books the spend
+        else:
+            gate.status = "approved"
+            gate.reviewed_at = datetime.utcnow()
+        project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gate.project_id).first()
+        if project and project.current_stage == "APPROVE":
+            project.current_stage = "EXECUTE"
+    else:
+        gate.status = "approved" if req.action == "approve" else "rejected"
+        gate.reviewed_at = datetime.utcnow()
+        project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gate.project_id).first()
+        if project and req.action == "approve":
+            if project.current_stage == "APPROVE":
+                project.current_stage = "EXECUTE"
+            project.budget_spent = (project.budget_spent or 0.0) + (gate.cost_amount or 0.0)
 
     db.commit()
-    return {"status": "success", "gate_id": gate.id, "new_status": gate.status, "payout": payout}
+    return {"status": "success", "gate_id": gate.id, "new_status": gate.status}
 
 @router.get("/talent")
 async def get_workforce_talent(role: Optional[str] = None, db: Session = Depends(get_db)):
@@ -1010,7 +1032,7 @@ async def get_creator_stats(talent_id: str, db: Session = Depends(get_db)):
 
     # Only merchant-approved work is cleared (must match the withdraw endpoint);
     # AI-approved work awaiting the merchant is shown as pending.
-    cleared_gigs = [g for g in gigs if g.status in ("merchant_approved", "paid")]
+    cleared_gigs = [g for g in gigs if g.status in CLEARED_GIG_STATUSES]
     total_earnings = sum(g.budget or 0.0 for g in cleared_gigs)
     pending_payout = sum(g.budget or 0.0 for g in in_review)
 
@@ -1613,63 +1635,54 @@ class ReviewGigRequest(BaseModel):
     action: str = "approve" # "approve" | "request_revision"
     notes: Optional[str] = None
     ai_audit_requested: bool = True
+    requester_user_id: str  # session user from the Next.js server; must own the gig
 
 @router.post("/gig/{gig_id}/review", dependencies=[Depends(require_internal_caller)])
 async def review_gig_deliverable(gig_id: str, req: ReviewGigRequest, db: Session = Depends(get_db)):
-    """
-    Runs automated AI Quality Assurance on submitted deliverables (visuals, video, copy)
-    and allows merchant 1-click approval or revision request.
-    """
-    gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).first()
+    """Merchant approves a submitted deliverable or sends it back for revision.
+    Returns the AI quality audit recorded when the creator submitted it."""
+    if req.action not in ("approve", "request_revision"):
+        raise HTTPException(status_code=400, detail="Choose approve or request_revision.")
+    gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).with_for_update().first()
     if not gig:
         raise HTTPException(status_code=404, detail="Gig not found")
+    if gig.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only review your own work orders.")
+    if not gig.deliverable_url:
+        raise HTTPException(status_code=400, detail="Nothing has been submitted for this work order yet.")
+    if gig.status in FINAL_GIG_STATUSES:
+        raise HTTPException(status_code=409, detail="This work has already been approved.")
 
-    # Generate or retrieve AI audit breakdown
-    audit = {
-        "overall_score": 94,
-        "brand_alignment": 92,
-        "visual_hierarchy": 95,
-        "persuasion_rating": 91,
-        "policy_safety": 98,
-        "status": "passed",
-        "feedback": [
-            "Strong visual hook in the first 3 seconds / top fold.",
-            "Color palette adheres to primary brand guidelines.",
-            "Clear single CTA button with strong contrast.",
-            "Text overlay is under 20% area ratio for optimal ad delivery.",
-        ]
-    }
+    audit = _parse_audit(gig.ai_quality_audit) or {}
 
     if req.action == "approve":
-        gig.status = "merchant_approved"
-        gig.ai_quality_audit = json.dumps(audit)
-
-        # Check if all gigs in this project are approved to auto-advance
-        project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gig.project_id).first()
-        if project:
-            all_gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.project_id == project.id).all()
-            pending = [g for g in all_gigs if g.status not in ("merchant_approved", "ai_approved", "paid")]
-            if not pending and project.current_stage in ("RESOURCE", "CREATE"):
-                project.current_stage = "APPROVE"
+        _clear_gig_for_payout(db, gig)
         db.commit()
         return {
             "status": "approved",
             "gig_id": gig_id,
-            "quality_audit": audit,
-            "message": "Deliverable approved and verified by AI QA. Ready for deployment."
+            "quality_audit": audit or None,
+            "message": "Approved. The creator can now withdraw this payment.",
         }
-    else:
-        gig.status = "revision_requested"
-        revision_audit = audit.copy()
-        revision_audit["merchant_revision_notes"] = req.notes or "Please adjust typography contrast and sharpen the CTA button."
-        gig.ai_quality_audit = json.dumps(revision_audit)
-        db.commit()
-        return {
-            "status": "revision_requested",
-            "gig_id": gig_id,
-            "quality_audit": revision_audit,
-            "message": "Revision request sent back to the specialist contractor with AI annotations."
-        }
+
+    notes = (req.notes or "").strip()
+    if not notes:
+        raise HTTPException(status_code=400, detail="Tell the creator what to change.")
+    gig.status = "revision_requested"
+    audit["merchant_revision_notes"] = notes
+    gig.ai_quality_audit = json.dumps(audit)
+    for gate in db.query(ApprovalGateDB).filter(
+        ApprovalGateDB.gig_id == gig.id, ApprovalGateDB.status == "pending_merchant"
+    ).all():
+        gate.status = "rejected"
+        gate.reviewed_at = datetime.utcnow()
+    db.commit()
+    return {
+        "status": "revision_requested",
+        "gig_id": gig_id,
+        "quality_audit": audit,
+        "message": "Revision requested. The creator will see your notes.",
+    }
 
 # ?? Autonomy Settings Update ??????????????????????????????????????????????????
 
@@ -1728,6 +1741,7 @@ class CreatorWithdrawRequest(BaseModel):
 class AppealGigRequest(BaseModel):
     appeal_reason: str
     talent_id: Optional[str] = None
+    requester_email: str  # session email from the Next.js server; must be the assigned creator
 
 async def _run_creator_gig_arbitration(
     gig: WorkOrderGigDB,
@@ -1766,28 +1780,29 @@ async def _run_creator_gig_arbitration(
             thinking_level="TACTICAL",
         )
         if "error" in verdict:
-            has_valid_url = bool(gig.deliverable_url and ("figma.com" in gig.deliverable_url or "drive.google" in gig.deliverable_url or "loom.com" in gig.deliverable_url or "youtube.com" in gig.deliverable_url or "github.com" in gig.deliverable_url))
-            overrule = has_valid_url
-            return {
-                "decision": "overrule_merchant" if overrule else "uphold_rejection",
-                "confidence": 88,
-                "verdict_summary": "Sovereign arbitration ruled in favor of creator deliverable based on verified external asset delivery." if overrule else "Arbitration upheld merchant revision request.",
-                "rationale": "Verified production-ready asset link satisfies initial scope of brief." if overrule else "Asset does not satisfy brief requirements.",
-            }
+            return _needs_human_review("The automated reviewer was unavailable.")
         verdict.pop("thought_signature", None)
-        verdict.setdefault("decision", "overrule_merchant")
-        verdict.setdefault("confidence", 90)
-        verdict.setdefault("verdict_summary", "Arbitration judgment rendered.")
-        verdict.setdefault("rationale", "Deliverable evaluated against creative brief criteria.")
+        # Only an explicit, valid ruling counts; anything else goes to a person.
+        if verdict.get("decision") not in ("overrule_merchant", "uphold_rejection"):
+            return _needs_human_review("The automated reviewer did not reach a clear decision.")
+        verdict.setdefault("confidence", None)
+        verdict.setdefault("verdict_summary", "Arbitration decision recorded.")
+        verdict.setdefault("rationale", "")
         return verdict
     except Exception as e:
-        logger.warning(f"[creator_arbitration] AI fallback: {e}")
-        return {
-            "decision": "overrule_merchant",
-            "confidence": 85,
-            "verdict_summary": "Arbitration concluded with creator approval based on submission evidence.",
-            "rationale": "Deliverable satisfies initial work order scope.",
-        }
+        logger.warning(f"[creator_arbitration] AI unavailable, routing to human review: {e}")
+        return _needs_human_review("The automated reviewer was unavailable.")
+
+
+def _needs_human_review(reason: str) -> Dict[str, Any]:
+    """Never release money on a fallback: an unclear or failed AI ruling is
+    queued for a person to decide."""
+    return {
+        "decision": "needs_review",
+        "confidence": None,
+        "verdict_summary": "Your appeal has been received and will be reviewed by our team.",
+        "rationale": reason,
+    }
 
 @router.post("/creator/{talent_id}/withdraw", dependencies=[Depends(require_internal_caller)])
 async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest, db: Session = Depends(get_db)):
@@ -1829,7 +1844,7 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
     )
     gigs = db.query(WorkOrderGigDB).filter(
         WorkOrderGigDB.assigned_talent_id == talent_id,
-        WorkOrderGigDB.status.in_(["merchant_approved", "paid"]),
+        WorkOrderGigDB.status.in_(CLEARED_GIG_STATUSES),
     ).all()
     total_earnings = sum(g.budget or 0.0 for g in gigs)
     cleared_balance = max(0.0, total_earnings - (account.total_withdrawn or 0.0))
@@ -1907,31 +1922,34 @@ async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session
     Tier 6: Creator appeals a rejected or revision-requested deliverable.
     Invokes Sovereign Gemini AI Arbitrator for an objective, binding verdict.
     """
-    gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).first()
+    gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).with_for_update().first()
     if not gig:
         raise HTTPException(status_code=404, detail="Work order gig not found")
 
-    talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == gig.assigned_talent_id).first()
+    talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == gig.assigned_talent_id).first() if gig.assigned_talent_id else None
     if not talent:
-        talent = WorkforceTalentDB(name="Specialist Contractor", role=gig.role_needed, email="contractor@monigrot.com")
+        raise HTTPException(status_code=400, detail="This work order has no assigned creator.")
+    if not talent.email or talent.email.lower() != req.requester_email.strip().lower():
+        raise HTTPException(status_code=403, detail="Only the creator assigned to this work can appeal it.")
+    if gig.status != "revision_requested":
+        raise HTTPException(status_code=400, detail="Only work that was sent back for revision can be appealed.")
+    if (gig.dispute_status or "none") != "none":
+        raise HTTPException(status_code=409, detail="This work has already been appealed.")
 
     gig.dispute_status = "disputed"
     gig.dispute_reason = req.appeal_reason
 
     verdict = await _run_creator_gig_arbitration(gig, talent, req.appeal_reason)
-    decision = verdict.get("decision", "uphold_rejection")
+    decision = verdict.get("decision")
     gig.arbitration_verdict = json.dumps(verdict)
 
     if decision == "overrule_merchant":
-        gig.status = "merchant_approved"
+        _clear_gig_for_payout(db, gig)
         gig.dispute_status = "arbitrated_approved"
-        # Create approval gate or mark for release
-        gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.gig_id == gig.id).first()
-        if gate:
-            gate.status = "approved"
-            gate.reviewed_at = datetime.utcnow()
-    else:
+    elif decision == "uphold_rejection":
         gig.dispute_status = "arbitrated_upheld"
+    else:
+        gig.dispute_status = "pending_review"
 
     db.commit()
     return {
