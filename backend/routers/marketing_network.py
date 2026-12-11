@@ -392,6 +392,7 @@ class PartnershipCreate(BaseModel):
 
 class PartnershipRespondRequest(BaseModel):
     action: str  # "accept" | "decline" | "pause" | "activate"
+    requester_user_id: str
 
 class PartnershipDepositEscrowRequest(BaseModel):
     amount: float
@@ -420,6 +421,7 @@ class SyndicateJoinRequest(BaseModel):
 
 class SyndicateClaimBountyRequest(BaseModel):
     bounty_id: str
+    requester_user_id: str
 
 class SyndicateDistributeRequest(BaseModel):
     payout_amount: float
@@ -743,13 +745,16 @@ def propose_partnership(req: PartnershipCreate, db: Session = Depends(get_db)):
     db.refresh(p)
     return {"ok": True, "partnershipId": p.id, "referralCode": p.referral_code}
 
-@router.post("/partnerships/{partnership_id}/respond")
+@router.post("/partnerships/{partnership_id}/respond", dependencies=[Depends(require_internal_caller)])
 def respond_partnership(partnership_id: str, req: PartnershipRespondRequest, db: Session = Depends(get_db)):
     p = db.query(CrossBusinessPartnershipDB).filter(CrossBusinessPartnershipDB.id == partnership_id).first()
-    if not p:
+    if not p or req.requester_user_id not in (p.initiator_user_id, p.partner_user_id):
         raise HTTPException(status_code=404, detail="Partnership pact not found")
 
     action = req.action.lower()
+    # Only the invited partner can accept or decline a proposal.
+    if action in ("accept", "decline") and req.requester_user_id != p.partner_user_id:
+        raise HTTPException(status_code=403, detail="Only the invited business can accept or decline this proposal.")
     if action == "accept":
         p.status = "active"
         target_notify = p.initiator_user_id
@@ -1152,13 +1157,15 @@ def join_syndicate(syndicate_id: str, req: SyndicateJoinRequest, db: Session = D
     db.commit()
     return {"ok": True, "memberId": mem.id, "syndicateId": syndicate.id}
 
-@router.post("/syndicates/{syndicate_id}/claim-bounty")
+@router.post("/syndicates/{syndicate_id}/claim-bounty", dependencies=[Depends(require_internal_caller)])
 def claim_syndicate_bounty(syndicate_id: str, req: SyndicateClaimBountyRequest, db: Session = Depends(get_db)):
     syndicate = db.query(DistributionSyndicateDB).filter(
         (DistributionSyndicateDB.id == syndicate_id) | (DistributionSyndicateDB.slug == syndicate_id)
     ).first()
     if not syndicate:
         raise HTTPException(status_code=404, detail="Syndicate not found")
+    if syndicate.leader_user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="Only the syndicate leader can claim bounties for the syndicate.")
 
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == req.bounty_id).first()
     if not bounty:
@@ -1822,11 +1829,25 @@ def _auto_dispatch_bounty_invites(bounty: CampaignBountyDB, db: Session) -> List
     db.commit()
     return created_invites
 
+_WEBHOOK_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com")
+
+def _is_allowed_webhook_url(url: Optional[str]) -> bool:
+    """Only Slack/Discord incoming webhooks over HTTPS, so stored URLs can't be used to reach internal hosts."""
+    if not url:
+        return False
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(url.strip())
+    except Exception:
+        return False
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and host in _WEBHOOK_HOSTS and not u.port
+
 def _dispatch_enterprise_webhook(event_type: str, bounty: CampaignBountyDB, payload: Dict[str, Any]):
     """
     Tier 5: Dispatches formatted webhook alert to merchant's Slack or Discord channel.
     """
-    if not bounty.webhook_url or not bounty.webhook_url.startswith("http"):
+    if not _is_allowed_webhook_url(bounty.webhook_url):
         return
 
     import urllib.request
@@ -2025,10 +2046,12 @@ class CreateBountyRequest(BaseModel):
 class ConfigureWebhookRequest(BaseModel):
     webhook_url: str
     webhook_platform: Optional[str] = "slack" # "slack" | "discord"
+    requester_user_id: str
 
 class TestWebhookRequest(BaseModel):
     webhook_url: str
     webhook_platform: Optional[str] = "slack"
+    requester_user_id: str
 
 class ClaimBountyRequest(BaseModel):
     marketer_id: str
@@ -2098,7 +2121,7 @@ def create_bounty(req: CreateBountyRequest, db: Session = Depends(get_db)):
         escrow_remaining=0.0,
         currency=req.currency or "NGN",
         min_reputation_tier=req.min_reputation_tier or "bronze",
-        webhook_url=req.webhook_url,
+        webhook_url=req.webhook_url if _is_allowed_webhook_url(req.webhook_url) else None,
         webhook_platform=req.webhook_platform or "slack",
         requires_stake=req.requires_stake or False,
         stake_amount=req.stake_amount or 0.0,
@@ -2761,15 +2784,16 @@ def verify_proof_attestation(proof_hash: str, db: Session = Depends(get_db)):
         "proof_url": conv.proof_url,
     }
 
-@router.get("/project/{project_id}/bounties")
-
-def get_project_bounties(project_id: str, db: Session = Depends(get_db)):
+@router.get("/project/{project_id}/bounties", dependencies=[Depends(require_internal_caller)])
+def get_project_bounties(project_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
     """
-    Returns all bounties linked to a Marketing OS project, along with
+    Returns the requester's bounties linked to a Marketing OS project, along with
     their claimed links and submitted conversion proofs for merchant review.
     """
-    _ensure_seed_bounties(db)
-    bounties = db.query(CampaignBountyDB).filter(CampaignBountyDB.project_id == project_id).all()
+    bounties = db.query(CampaignBountyDB).filter(
+        CampaignBountyDB.project_id == project_id,
+        CampaignBountyDB.user_id == requester_user_id,
+    ).all()
     bounty_ids = [b.id for b in bounties]
 
     conversions = []
@@ -3725,16 +3749,19 @@ def get_user_notifications(user_id: str, db: Session = Depends(get_db)):
         ]
     }
 
-@router.post("/notifications/{notification_id}/read")
-def mark_notification_read(notification_id: str, db: Session = Depends(get_db)):
-    """Mark a single notification as read."""
-    notif = db.query(NetworkNotificationDB).filter(NetworkNotificationDB.id == notification_id).first()
+@router.post("/notifications/{notification_id}/read", dependencies=[Depends(require_internal_caller)])
+def mark_notification_read(notification_id: str, requester_user_id: str = Query(...), db: Session = Depends(get_db)):
+    """Mark one of the requester's notifications as read."""
+    notif = db.query(NetworkNotificationDB).filter(
+        NetworkNotificationDB.id == notification_id,
+        NetworkNotificationDB.user_id == requester_user_id,
+    ).first()
     if notif:
         notif.read = True
         db.commit()
     return {"ok": True}
 
-@router.post("/notifications/mark-all-read")
+@router.post("/notifications/mark-all-read", dependencies=[Depends(require_internal_caller)])
 def mark_all_notifications_read(user_id: str, db: Session = Depends(get_db)):
     """Mark all notifications for user as read."""
     db.query(NetworkNotificationDB).filter(
@@ -3844,10 +3871,15 @@ def trigger_bounty_dispatch(bounty_id: str, req: RequesterOnly, db: Session = De
 
 # ── Tier 5: Enterprise Slack & Discord Webhooks Gateway ────────────────────────
 
-@router.post("/projects/{project_id}/webhooks/configure")
+@router.post("/projects/{project_id}/webhooks/configure", dependencies=[Depends(require_internal_caller)])
 def configure_project_webhook(project_id: str, req: ConfigureWebhookRequest, db: Session = Depends(get_db)):
-    """Configure Slack or Discord webhook target for all bounties linked to a project."""
-    bounties = db.query(CampaignBountyDB).filter(CampaignBountyDB.project_id == project_id).all()
+    """Configure Slack or Discord webhook target for the requester's bounties on a project."""
+    if not _is_allowed_webhook_url(req.webhook_url):
+        raise HTTPException(status_code=400, detail="Use a Slack or Discord incoming webhook link (https://hooks.slack.com/... or https://discord.com/api/webhooks/...).")
+    bounties = db.query(CampaignBountyDB).filter(
+        CampaignBountyDB.project_id == project_id,
+        CampaignBountyDB.user_id == req.requester_user_id,
+    ).all()
     for b in bounties:
         b.webhook_url = req.webhook_url
         b.webhook_platform = req.webhook_platform or "slack"
@@ -3860,9 +3892,11 @@ def configure_project_webhook(project_id: str, req: ConfigureWebhookRequest, db:
         "message": f"Webhook configured across {len(bounties)} project bounties."
     }
 
-@router.post("/projects/{project_id}/webhooks/test")
+@router.post("/projects/{project_id}/webhooks/test", dependencies=[Depends(require_internal_caller)])
 def test_project_webhook(project_id: str, req: TestWebhookRequest):
     """Send a live test alert payload to verify webhook integration."""
+    if not _is_allowed_webhook_url(req.webhook_url):
+        raise HTTPException(status_code=400, detail="Use a Slack or Discord incoming webhook link (https://hooks.slack.com/... or https://discord.com/api/webhooks/...).")
     try:
         url = req.webhook_url
         platform = req.webhook_platform or "slack"
@@ -3910,7 +3944,7 @@ def test_project_webhook(project_id: str, req: TestWebhookRequest):
         return {"ok": True, "status_code": status_code, "message": "Test webhook payload dispatched and received successfully!"}
     except Exception as e:
         logger.warning(f"[webhook_test] Failed: {e}")
-        return {"ok": False, "error": str(e), "message": f"Could not connect to webhook: {e}"}
+        return {"ok": False, "message": "We couldn't reach that webhook. Check the link and try again."}
 
 # ── Tier 6: Decentralized Reputation Ledger & Verifiable Credentials ─────────
 
