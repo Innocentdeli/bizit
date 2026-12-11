@@ -847,6 +847,8 @@ class RegisterPayoutAccountRequest(BaseModel):
     account_number: str
     bank_code: str
     bank_name: Optional[str] = None
+    # Email of the signed-in user (set server-side by the web app); must own the profile.
+    requester_email: Optional[str] = None
 
 @router.post("/talent/{talent_id}/payout-account")
 async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequest, db: Session = Depends(get_db)):
@@ -859,7 +861,9 @@ async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequ
     """
     talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == talent_id).first()
     if not talent:
-        raise HTTPException(status_code=404, detail="Talent not found")
+        raise HTTPException(status_code=404, detail="Creator profile not found")
+    if not req.requester_email or (talent.email or "").strip().lower() != req.requester_email.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only change your own payout account.")
 
     recipient = await paystack.create_transfer_recipient(talent.name, req.account_number, req.bank_code)
 
@@ -876,6 +880,9 @@ async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequ
         account.account_name = recipient.get("account_name")
         account.status = "verified"
     else:
+        # Never keep a recipient code that points at the previous account.
+        account.paystack_recipient_code = None
+        account.account_name = None
         account.status = "failed"
 
     db.commit()
@@ -885,7 +892,7 @@ async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequ
         "status": account.status,
         "account_id": account.id,
         "verified": account.status == "verified",
-        "message": None if recipient else "Could not verify this account with Paystack — check PAYSTACK_SECRET_KEY is configured and the account details are correct.",
+        "message": None if recipient else "We could not verify this bank account. Check the details and try again.",
     }
 
 @router.get("/talent/{talent_id}/payout-account")
