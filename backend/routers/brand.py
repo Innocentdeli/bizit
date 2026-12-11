@@ -32,7 +32,7 @@ class GenerateCopyRequest(BaseModel):
     business_id: str
     channel: str
     trigger_term: str
-    urgency_pct: float
+    urgency_pct: Optional[float] = None  # ignored: no invented demand stats in customer messages
     context: Optional[str] = ""
 
 @router.post("/sync")
@@ -246,14 +246,15 @@ async def generate_copy(req: GenerateCopyRequest, db: Session = Depends(get_db))
         if gemini.api_key:
             if req.channel == "email":
                 prompt = (
-                    f"Write as {business_name}. Tone: {brand_tone}. Surge: {req.trigger_term} +{req.urgency_pct:.0f}%. "
+                    f"Write as {business_name}. Tone: {brand_tone}. Offer or event: {req.trigger_term}. "
+                    "Do not invent statistics, percentages, prices or claims about demand. "
                     f"Tagline context: {tagline}. "
                     "Return JSON with subject_line and email_body (use {{first_name}}, {{company}})."
                 )
             else:
                 prompt = (
                     f"Write WhatsApp msg as {business_name}, max 280 chars, ends with question, uses {{first_name}}. "
-                    f"Tone: {brand_tone}. Surge: {req.trigger_term} +{req.urgency_pct:.0f}%. JSON: {{\"message_body\": \"...\"}}"
+                    f"Tone: {brand_tone}. Offer or event: {req.trigger_term}. Do not invent statistics, percentages or claims about demand. JSON: {{\"message_body\": \"...\"}}"
                 )
             r = await gemini.generate_reasoning(prompt=prompt, thinking_level="FAST")
             if r and isinstance(r, dict):
@@ -266,19 +267,18 @@ async def generate_copy(req: GenerateCopyRequest, db: Session = Depends(get_db))
 
     if not ai_success:
         if req.channel == "email":
-            subject_line = f"{business_name}: {req.trigger_term} demand up +{req.urgency_pct:.0f}% - act now"
+            subject_line = f"{business_name}: {req.trigger_term}"
             email_body = (
                 f"Hi {{first_name}},\n\n"
-                f"Our market intelligence detected a {req.trigger_term} surge (+{req.urgency_pct:.0f}% this week).\n\n"
-                f"{business_name} is positioned to help {{company}} capitalise on this window.\n\n"
-                f"{('Our advantage: ' + value_prop) if value_prop else (tagline if tagline else 'Reply to activate your growth strategy.')}\n\n"
-                f"Best regards,\n{business_name} Growth Team"
+                f"{req.trigger_term} at {business_name}.\n\n"
+                f"{(value_prop + chr(10) + chr(10)) if value_prop else ''}Reply to this email and we'll share the details.\n\n"
+                f"Best regards,\n{business_name}"
             )
         else:
             message_body = (
                 f"Hi {{first_name}}, {business_name} here. "
-                f"Spotted a {req.trigger_term} surge (+{req.urgency_pct:.0f}% this week). "
-                f"Strong window for {{company}} - want the full breakdown? Reply YES."
+                f"{req.trigger_term}. "
+                f"Want the details? Reply YES."
             )
 
     return {
