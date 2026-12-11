@@ -2,6 +2,7 @@ import time, json, uuid, logging, os
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
+from auth.internal import require_internal_caller
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text
@@ -386,7 +387,7 @@ def _match_talent_for_role(talents: List["WorkforceTalentDB"], role_query: str, 
 
     return max(candidates, key=_score)
 
-@router.post("/strategy/synthesize")
+@router.post("/strategy/synthesize", dependencies=[Depends(require_internal_caller)])
 async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depends(get_db)):
     _ensure_seed_talent(db)
     if req.objective_type == "software_testing":
@@ -529,7 +530,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         "summary": summary_text
     }
 
-@router.post("/project/create")
+@router.post("/project/create", dependencies=[Depends(require_internal_caller)])
 async def create_marketing_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
     _ensure_seed_talent(db)
     count = max(1, req.target_count)
@@ -754,7 +755,7 @@ async def _execute_gig_payout(db: Session, gate: "ApprovalGateDB") -> Dict[str, 
     gig.status = "payout_failed"
     return {"sent": False, "reason": "Paystack transfer failed or PAYSTACK_SECRET_KEY is not configured."}
 
-@router.post("/gate/{gate_id}/resolve")
+@router.post("/gate/{gate_id}/resolve", dependencies=[Depends(require_internal_caller)])
 async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Session = Depends(get_db)):
     gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).first()
     if not gate:
@@ -850,7 +851,7 @@ class RegisterPayoutAccountRequest(BaseModel):
     # Email of the signed-in user (set server-side by the web app); must own the profile.
     requester_email: Optional[str] = None
 
-@router.post("/talent/{talent_id}/payout-account")
+@router.post("/talent/{talent_id}/payout-account", dependencies=[Depends(require_internal_caller)])
 async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequest, db: Session = Depends(get_db)):
     """
     Registers a contractor's bank account for real payouts via Paystack. The
@@ -940,7 +941,7 @@ async def get_work_order_gigs(project_id: Optional[str] = None, status: Optional
         ]
     }
 
-@router.post("/gig/{gig_id}/submit")
+@router.post("/gig/{gig_id}/submit", dependencies=[Depends(require_internal_caller)])
 async def submit_gig_deliverable(gig_id: str, req: SubmitGigRequest, db: Session = Depends(get_db)):
     gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).first()
     if not gig:
@@ -1613,7 +1614,7 @@ class ReviewGigRequest(BaseModel):
     notes: Optional[str] = None
     ai_audit_requested: bool = True
 
-@router.post("/gig/{gig_id}/review")
+@router.post("/gig/{gig_id}/review", dependencies=[Depends(require_internal_caller)])
 async def review_gig_deliverable(gig_id: str, req: ReviewGigRequest, db: Session = Depends(get_db)):
     """
     Runs automated AI Quality Assurance on submitted deliverables (visuals, video, copy)
@@ -1680,7 +1681,7 @@ class UpdateAutonomyRequest(BaseModel):
     require_copy_approval: bool = False
     require_distributor_approval: bool = False
 
-@router.post("/autonomy/{user_id}")
+@router.post("/autonomy/{user_id}", dependencies=[Depends(require_internal_caller)])
 async def update_autonomy_settings(user_id: str, req: UpdateAutonomyRequest, db: Session = Depends(get_db)):
     """Update merchant autonomy level and sovereign approval thresholds."""
     settings = db.query(AutonomySettingsDB).filter(AutonomySettingsDB.user_id == user_id).first()
@@ -1788,7 +1789,7 @@ async def _run_creator_gig_arbitration(
             "rationale": "Deliverable satisfies initial work order scope.",
         }
 
-@router.post("/creator/{talent_id}/withdraw")
+@router.post("/creator/{talent_id}/withdraw", dependencies=[Depends(require_internal_caller)])
 async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest, db: Session = Depends(get_db)):
     """
     Withdraw a creator's cleared earnings to their bank via Paystack.
@@ -1900,7 +1901,7 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
         "message": f"₦{amount:,.0f} is on its way to {account.bank_name or 'your bank'} ({account_number}).",
     }
 
-@router.post("/gig/{gig_id}/appeal")
+@router.post("/gig/{gig_id}/appeal", dependencies=[Depends(require_internal_caller)])
 async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session = Depends(get_db)):
     """
     Tier 6: Creator appeals a rejected or revision-requested deliverable.

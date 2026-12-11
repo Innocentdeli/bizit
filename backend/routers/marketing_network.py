@@ -1,5 +1,6 @@
 
 from fastapi import APIRouter, Depends, HTTPException
+from auth.internal import require_internal_caller
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text, func
 from sqlalchemy.ext.declarative import declarative_base
@@ -773,7 +774,7 @@ def respond_partnership(partnership_id: str, req: PartnershipRespondRequest, db:
     db.refresh(p)
     return {"ok": True, "status": p.status, "partnershipId": p.id}
 
-@router.post("/partnerships/{partnership_id}/deposit-escrow")
+@router.post("/partnerships/{partnership_id}/deposit-escrow", dependencies=[Depends(require_internal_caller)])
 def deposit_partnership_escrow(partnership_id: str, req: PartnershipDepositEscrowRequest, db: Session = Depends(get_db)):
     p = db.query(CrossBusinessPartnershipDB).filter(CrossBusinessPartnershipDB.id == partnership_id).first()
     if not p:
@@ -787,7 +788,7 @@ def deposit_partnership_escrow(partnership_id: str, req: PartnershipDepositEscro
     db.refresh(p)
     return {"ok": True, "escrowDeposit": p.escrow_deposit, "partnershipId": p.id}
 
-@router.post("/partnerships/referral")
+@router.post("/partnerships/referral", dependencies=[Depends(require_internal_caller)])
 def record_partnership_referral(req: PartnershipReferralRecord, db: Session = Depends(get_db)):
     pact = db.query(CrossBusinessPartnershipDB).filter(
         CrossBusinessPartnershipDB.referral_code == req.referral_code,
@@ -1219,7 +1220,7 @@ def claim_syndicate_bounty(syndicate_id: str, req: SyndicateClaimBountyRequest, 
         "remainingVault": syndicate.vault_balance,
     }
 
-@router.post("/syndicates/{syndicate_id}/distribute-payout")
+@router.post("/syndicates/{syndicate_id}/distribute-payout", dependencies=[Depends(require_internal_caller)])
 def distribute_syndicate_payout(syndicate_id: str, req: SyndicateDistributeRequest, db: Session = Depends(get_db)):
     """
     Algorithmic Revenue Splitting Protocol.
@@ -2074,7 +2075,7 @@ class WithdrawRequest(BaseModel):
 
 # ── Endpoints: Bounty Marketplace ─────────────────────────────────────────────
 
-@router.post("/bounties")
+@router.post("/bounties", dependencies=[Depends(require_internal_caller)])
 def create_bounty(req: CreateBountyRequest, db: Session = Depends(get_db)):
     """Create a new growth bounty funded by commercial escrow, with AI matchmaking & enterprise webhooks."""
     bounty = CampaignBountyDB(
@@ -2179,7 +2180,7 @@ def get_bounty_detail(bounty_id: str, db: Session = Depends(get_db)):
         }
     }
 
-@router.post("/bounties/{bounty_id}/claim")
+@router.post("/bounties/{bounty_id}/claim", dependencies=[Depends(require_internal_caller)])
 def claim_bounty(bounty_id: str, req: ClaimBountyRequest, db: Session = Depends(get_db)):
     """
     Distributor claims a bounty. Enforces Tier 7 Collateral Staking if configured,
@@ -2301,7 +2302,7 @@ def record_click(code: str, db: Session = Depends(get_db)):
         "bounty_title": bounty.title,
     }
 
-@router.post("/conversions/record")
+@router.post("/conversions/record", dependencies=[Depends(require_internal_caller)])
 def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db)):
     """
     Verify and record a sale or qualified lead from a distributor.
@@ -2370,7 +2371,7 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
         "status": "released"
     }
 
-@router.post("/conversions/submit-proof")
+@router.post("/conversions/submit-proof", dependencies=[Depends(require_internal_caller)])
 async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends(get_db)):
     """
     Distributor or beta tester submits proof of work (Loom video, bug report, TikTok URL).
@@ -2549,7 +2550,7 @@ class EscrowDepositRequest(BaseModel):
     status: Optional[str] = "locked"
     currency: Optional[str] = "NGN"
 
-@router.post("/escrow/deposit")
+@router.post("/escrow/deposit", dependencies=[Depends(require_internal_caller)])
 def record_escrow_deposit(req: EscrowDepositRequest, db: Session = Depends(get_db)):
     """
     Records an incoming escrow deposit into the PostgreSQL ledger.
@@ -2585,7 +2586,7 @@ def record_escrow_deposit(req: EscrowDepositRequest, db: Session = Depends(get_d
         "bounty_escrow_remaining": target_bounty.escrow_remaining if target_bounty else None
     }
 
-@router.post("/escrow/auto-release/process")
+@router.post("/escrow/auto-release/process", dependencies=[Depends(require_internal_caller)])
 def process_auto_releases(db: Session = Depends(get_db)):
     """
     Autonomous Trustless Escrow Arbiter:
@@ -2810,7 +2811,7 @@ def get_project_bounties(project_id: str, db: Session = Depends(get_db)):
         "conversions": conversions,
     }
 
-@router.post("/conversions/{conversion_id}/review")
+@router.post("/conversions/{conversion_id}/review", dependencies=[Depends(require_internal_caller)])
 def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Session = Depends(get_db)):
     """Merchant reviews a submitted proof and releases escrow payout or rejects with note."""
     conv = db.query(BountyConversionDB).filter(BountyConversionDB.id == conversion_id).first()
@@ -2920,7 +2921,7 @@ def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Sess
     else:
         raise HTTPException(status_code=400, detail="Invalid action. Must be 'approve' or 'reject'.")
 
-@router.post("/conversions/{conversion_id}/sync-views")
+@router.post("/conversions/{conversion_id}/sync-views", dependencies=[Depends(require_internal_caller)])
 async def sync_conversion_views(conversion_id: str, db: Session = Depends(get_db)):
     """
     Sync live video views from social link (TikTok/YouTube/Reels) and auto-release CPM escrow
@@ -3017,7 +3018,7 @@ async def sync_conversion_views(conversion_id: str, db: Session = Depends(get_db
         "message": f"Successfully verified {verified_views:,} live views on {metrics.get('platform', 'video').title()}."
     }
 
-@router.post("/conversions/{conversion_id}/appeal")
+@router.post("/conversions/{conversion_id}/appeal", dependencies=[Depends(require_internal_caller)])
 async def appeal_conversion(conversion_id: str, req: AppealConversionRequest, db: Session = Depends(get_db)):
     """
     Distributor appeals an unfair merchant rejection.
@@ -3284,7 +3285,7 @@ def get_distributor_wallet(user_id: str, db: Session = Depends(get_db)):
         "totalConversions": total_conversions,
     }
 
-@router.post("/distributor/wallet/withdraw")
+@router.post("/distributor/wallet/withdraw", dependencies=[Depends(require_internal_caller)])
 async def request_withdrawal(req: WithdrawRequest, db: Session = Depends(get_db)):
     """
     Withdraw cleared earnings to a Nigerian bank account via Paystack.
@@ -3500,7 +3501,7 @@ def get_public_passport(user_id: str, db: Session = Depends(get_db)):
         }
     }
 
-@router.post("/reputation/mint-credential")
+@router.post("/reputation/mint-credential", dependencies=[Depends(require_internal_caller)])
 def mint_attestation_credential(req: MintCredentialRequest, db: Session = Depends(get_db)):
     """
     Mints a cryptographically verifiable reputation credential (W3C / EIP-712 standard)
@@ -3729,7 +3730,7 @@ def get_distributor_invitations(user_id: str, db: Session = Depends(get_db)):
 
     return {"invitations": result}
 
-@router.post("/invitations/{invitation_id}/accept")
+@router.post("/invitations/{invitation_id}/accept", dependencies=[Depends(require_internal_caller)])
 def accept_bounty_invitation(invitation_id: str, db: Session = Depends(get_db)):
     """
     Accept an autonomous matchmaker invitation and claim the bounty in 1-click.
@@ -4010,7 +4011,7 @@ def get_contributor_passport(user_id: str, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/reputation/mint-credential")
+@router.post("/reputation/mint-credential", dependencies=[Depends(require_internal_caller)])
 def mint_attestation_credential(payload: MintCredentialRequest, db: Session = Depends(get_db)):
     """
     Mint an immutable, cryptographically verifiable attestation credential
