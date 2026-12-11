@@ -11,7 +11,7 @@ from routers.auth import get_current_user
 from database.models import User
 from sqlalchemy import func, desc
 from database.database import get_db
-from database.models import OrganismActivity, OrganismAlert, Business
+from database.models import OrganismActivity, OrganismAlert, Business, SurgePricingEvent
 from organism.scheduler import get_scheduler_status, start_organism, stop_organism
 import time
 

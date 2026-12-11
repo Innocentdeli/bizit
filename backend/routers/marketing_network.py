@@ -10,7 +10,7 @@ from database.database import get_db, engine
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
-import uuid, json, time, logging, hashlib
+import os, uuid, json, time, logging, hashlib, urllib.request
 
 from organism import paystack
 from cognitive_kernel.gemini_client import GeminiClient
@@ -1531,31 +1531,25 @@ async def _run_proof_audit(bounty: CampaignBountyDB, proof_url: str, notes: Opti
             thinking_level="TACTICAL",
         )
         if "error" in result:
-            has_loom = any(k in proof_url.lower() for k in ["loom.com", "youtube.com", "notion.site", "linear.app", "tiktok.com", "instagram.com", "testflight.apple.com"])
-            score = 92 if has_loom else 76
-            return {
-                "score": score,
-                "reproduction_verified": True,
-                "device_specs_present": bool(notes and len(notes) > 5),
-                "issues": [],
-                "recommendation": "approve" if score >= 80 else "needs_review",
-                "summary": "Automated proof link audit passed with verified external destination."
-            }
+            return _proof_needs_review()
         result.pop("thought_signature", None)
-        result.setdefault("score", 88)
-        result.setdefault("recommendation", "approve")
-        result.setdefault("summary", "Verified proof submission.")
+        if result.get("recommendation") not in ("approve", "needs_review", "reject") or not isinstance(result.get("score"), (int, float)):
+            return _proof_needs_review()
+        result.setdefault("summary", "")
         return result
     except Exception as e:
-        logger.warning(f"[proof_audit] AI fallback: {e}")
-        return {
-            "score": 88,
-            "reproduction_verified": True,
-            "device_specs_present": bool(notes),
-            "issues": [],
-            "recommendation": "approve",
-            "summary": "Heuristic proof check passed."
-        }
+        logger.warning(f"[proof_audit] AI unavailable, needs merchant review: {e}")
+        return _proof_needs_review()
+
+
+def _proof_needs_review() -> Dict[str, Any]:
+    """No automatic check ran; never invent a score or approve on a fallback."""
+    return {
+        "score": None,
+        "issues": [],
+        "recommendation": "needs_review",
+        "summary": "No automatic check was available. Please review this submission yourself.",
+    }
 
 # ── Tier 1–3 Sovereign Protocol Helpers ──────────────────────────────────────────
 
@@ -1733,30 +1727,28 @@ async def _run_dispute_arbitration(
             thinking_level="TACTICAL",
         )
         if "error" in verdict:
-            has_valid_proof = bool(conv.proof_url and ("loom.com" in conv.proof_url or "tiktok.com" in conv.proof_url or "youtube.com" in conv.proof_url))
-            overrule = has_valid_proof and (conv.ai_audit_score or 80) >= 80
-            return {
-                "decision": "overrule_merchant" if overrule else "uphold_rejection",
-                "confidence": 88,
-                "verdict_summary": "Sovereign arbitration ruled in favor of contributor due to verified external proof." if overrule else "Arbitration upheld merchant decision.",
-                "rationale": "Verified valid screen recording and detailed reproduction steps satisfy brief acceptance criteria." if overrule else "Evidence insufficient.",
-                "penalize_merchant": overrule,
-            }
+            return _dispute_needs_review()
         verdict.pop("thought_signature", None)
-        verdict.setdefault("decision", "overrule_merchant")
+        if verdict.get("decision") not in ("overrule_merchant", "uphold_rejection"):
+            return _dispute_needs_review()
         verdict.setdefault("confidence", 90)
         verdict.setdefault("verdict_summary", "Arbitration judgment rendered.")
         verdict.setdefault("penalize_merchant", False)
         return verdict
     except Exception as e:
-        logger.warning(f"[arbitration] AI fallback: {e}")
-        return {
-            "decision": "overrule_merchant",
-            "confidence": 85,
-            "verdict_summary": "Arbitration concluded with contributor favor based on verified audit metrics.",
-            "rationale": "Automated proof verification meets minimum required standards.",
-            "penalize_merchant": False,
-        }
+        logger.warning(f"[arbitration] AI unavailable, routing to human review: {e}")
+        return _dispute_needs_review()
+
+
+def _dispute_needs_review() -> Dict[str, Any]:
+    """Never release escrow on a fallback ruling; a person decides instead."""
+    return {
+        "decision": "needs_review",
+        "confidence": None,
+        "verdict_summary": "Your appeal has been received and will be reviewed by our team.",
+        "rationale": "",
+        "penalize_merchant": False,
+    }
 
 def _auto_dispatch_bounty_invites(bounty: CampaignBountyDB, db: Session) -> List[Dict[str, Any]]:
     """
@@ -2008,7 +2000,7 @@ class CreateBountyRequest(BaseModel):
     payout_amount: float
     is_percentage: bool = False
     product_price: float = 0.0
-    escrow_deposit: float
+    escrow_deposit: Optional[float] = None  # ignored: escrow only comes from verified payments
     target_audience: Optional[str] = "{}"
     destination_url: str
     requirements: Optional[str] = None
@@ -2031,12 +2023,14 @@ class ClaimBountyRequest(BaseModel):
     marketer_id: str
 
 class RecordConversionRequest(BaseModel):
+    requester_user_id: str  # session user from the Next.js server
     tracking_code: str
     customer_identifier: str
     sale_amount: Optional[float] = None
     verification_method: str = "payment_webhook"
 
 class SubmitProofRequest(BaseModel):
+    requester_user_id: str  # session user from the Next.js server
     tracking_code: str
     customer_identifier: str
     proof_url: str
@@ -2045,13 +2039,19 @@ class SubmitProofRequest(BaseModel):
     sale_amount: Optional[float] = None
 
 class ReviewConversionRequest(BaseModel):
+    requester_user_id: str  # session user from the Next.js server
     action: str  # "approve" | "reject"
     notes: Optional[str] = None
 
 class AppealConversionRequest(BaseModel):
+    requester_user_id: str  # session user from the Next.js server
     appeal_reason: str
 
+class RequesterOnly(BaseModel):
+    requester_user_id: str  # session user from the Next.js server
+
 class ExportIssueRequest(BaseModel):
+    requester_user_id: str
     target_platform: Optional[str] = "github" # "github" | "linear" | "jira"
     repo_owner: Optional[str] = None
     repo_name: Optional[str] = None
@@ -2308,6 +2308,8 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == claim.bounty_id).first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
+    if bounty.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="Only the campaign owner can confirm a sale.")
 
     sale_amount = req.sale_amount or bounty.product_price or 0.0
     if bounty.is_percentage:
@@ -2374,6 +2376,8 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.tracking_code == req.tracking_code).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Tracking code not found")
+    if claim.marketer_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only submit work for your own claims.")
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == claim.bounty_id).first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
@@ -2382,9 +2386,10 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
 
     # Run AI audit on the proof
     audit = await _run_proof_audit(bounty, req.proof_url, req.submission_notes, req.proof_type)
-    score = audit.get("score", 85)
+    score = audit.get("score") if isinstance(audit.get("score"), (int, float)) else None
 
-    sale_amount = req.sale_amount or bounty.product_price or 0.0
+    # The contributor doesn't get to set the sale value their payout is based on.
+    sale_amount = bounty.product_price or 0.0
     if bounty.is_percentage:
         payout = round((sale_amount * bounty.payout_amount) / 100.0, 2)
     else:
@@ -2394,7 +2399,8 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
 
     # Check Contributor Reputation & VIP Auto-Approval
     rep = _get_or_create_reputation(claim.marketer_id, db)
-    auto_approved = rep.auto_approval_eligible and score >= 92 and bounty.escrow_remaining >= payout
+    auto_approved = (rep.auto_approval_eligible and score is not None and score >= 92
+                     and audit.get("recommendation") == "approve" and bounty.escrow_remaining >= payout)
 
     conv_status = "released" if auto_approved else "pending_escrow"
     released_at = datetime.utcnow() if auto_approved else None
@@ -2831,6 +2837,10 @@ def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Sess
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == conv.bounty_id).first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
+    if bounty.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only review submissions for your own campaigns.")
+    if req.action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Choose approve or reject.")
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.id == conv.claim_id).first()
 
     if req.action == "approve":
@@ -2933,7 +2943,7 @@ def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Sess
         raise HTTPException(status_code=400, detail="Invalid action. Must be 'approve' or 'reject'.")
 
 @router.post("/conversions/{conversion_id}/sync-views", dependencies=[Depends(require_internal_caller)])
-async def sync_conversion_views(conversion_id: str, db: Session = Depends(get_db)):
+async def sync_conversion_views(conversion_id: str, req: RequesterOnly, db: Session = Depends(get_db)):
     """
     Sync live video views from social link (TikTok/YouTube/Reels) and auto-release CPM escrow
     milestones when reaching view thresholds (1,000 views, 5,000 views, etc.).
@@ -2945,6 +2955,8 @@ async def sync_conversion_views(conversion_id: str, db: Session = Depends(get_db
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.id == conv.claim_id).first()
+    if req.requester_user_id not in (bounty.user_id, claim.marketer_id if claim else None):
+        raise HTTPException(status_code=403, detail="You don't have access to this submission.")
 
     if not conv.proof_url:
         raise HTTPException(status_code=400, detail="No video proof URL recorded for this conversion")
@@ -3042,16 +3054,25 @@ async def appeal_conversion(conversion_id: str, req: AppealConversionRequest, db
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.id == conv.claim_id).first()
-
-    if conv.status != "rejected" and conv.dispute_status != "disputed":
+    if not claim or claim.marketer_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="Only the contributor who submitted this work can appeal it.")
+    if conv.status != "rejected":
         raise HTTPException(status_code=400, detail="Only rejected submissions can be appealed.")
+    if (conv.dispute_status or "none") != "none":
+        raise HTTPException(status_code=409, detail="This submission has already been appealed.")
 
     conv.dispute_status = "disputed"
     conv.dispute_reason = req.appeal_reason
 
     verdict = await _run_dispute_arbitration(bounty, conv, claim, req.appeal_reason)
-    decision = verdict.get("decision", "uphold_rejection")
+    decision = verdict.get("decision")
     conv.arbitration_verdict = json.dumps(verdict)
+
+    if decision not in ("overrule_merchant", "uphold_rejection"):
+        conv.dispute_status = "pending_review"
+        db.commit()
+        return {"ok": True, "conversion_id": conv.id, "decision": "needs_review",
+                "dispute_status": conv.dispute_status, "status": conv.status, "verdict": verdict}
 
     if decision == "overrule_merchant":
         payout = conv.payout_amount or bounty.payout_amount
@@ -3137,7 +3158,7 @@ async def appeal_conversion(conversion_id: str, req: AppealConversionRequest, db
         "verdict": verdict,
     }
 
-@router.post("/conversions/{conversion_id}/export-issue")
+@router.post("/conversions/{conversion_id}/export-issue", dependencies=[Depends(require_internal_caller)])
 def export_issue_to_github(conversion_id: str, req: ExportIssueRequest, db: Session = Depends(get_db)):
     """
     Export verified QA bug report directly into GitHub Issues / Linear format.
@@ -3151,14 +3172,17 @@ def export_issue_to_github(conversion_id: str, req: ExportIssueRequest, db: Sess
         raise HTTPException(status_code=404, detail="Bounty not found")
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.id == conv.claim_id).first()
 
+    if bounty.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only export submissions for your own campaigns.")
     title = f"[QA Bug] {bounty.title} - Verified Report by @{conv.customer_identifier}"
+    audit_label = f"{conv.ai_audit_score}/100" if conv.ai_audit_score is not None else "not checked"
     owner = req.repo_owner or "dima-org"
     repo = req.repo_name or "product-core"
 
     body_md = (
         f"## 🐛 Verified Bug Report: {bounty.title}\n\n"
         f"**Reporter:** `{conv.customer_identifier}` (Contributor Tracking Code: `{claim.tracking_code if claim else 'N/A'}`)\n"
-        f"**AI Audit Score:** `{conv.ai_audit_score or 85}/100` (Verified)\n"
+        f"**AI Audit Score:** `{audit_label}`\n"
         f"**Date Reported:** {conv.created_at.strftime('%Y-%m-%d %H:%M UTC') if conv.created_at else 'Recent'}\n\n"
         f"### 📱 Environment & Reproduction Notes\n"
         f"```\n{conv.submission_notes or 'No specific device notes provided.'}\n```\n\n"
@@ -3744,13 +3768,15 @@ def get_distributor_invitations(user_id: str, db: Session = Depends(get_db)):
     return {"invitations": result}
 
 @router.post("/invitations/{invitation_id}/accept", dependencies=[Depends(require_internal_caller)])
-def accept_bounty_invitation(invitation_id: str, db: Session = Depends(get_db)):
+def accept_bounty_invitation(invitation_id: str, req: RequesterOnly, db: Session = Depends(get_db)):
     """
     Accept an autonomous matchmaker invitation and claim the bounty in 1-click.
     """
     inv = db.query(BountyInvitationDB).filter(BountyInvitationDB.id == invitation_id).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Invitation not found")
+    if inv.contributor_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="This invitation isn't for you.")
     if inv.status != "pending":
         raise HTTPException(status_code=400, detail=f"Invitation has already been {inv.status}")
 
@@ -3774,23 +3800,29 @@ def accept_bounty_invitation(invitation_id: str, db: Session = Depends(get_db)):
         "message": f"Successfully accepted invitation for '{bounty.title}'! Your tracking link is ready."
     }
 
-@router.post("/invitations/{invitation_id}/decline")
-def decline_bounty_invitation(invitation_id: str, db: Session = Depends(get_db)):
-    """Decline an autonomous matchmaker invitation."""
+@router.post("/invitations/{invitation_id}/decline", dependencies=[Depends(require_internal_caller)])
+def decline_bounty_invitation(invitation_id: str, req: RequesterOnly, db: Session = Depends(get_db)):
+    """Decline a campaign invitation."""
     inv = db.query(BountyInvitationDB).filter(BountyInvitationDB.id == invitation_id).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Invitation not found")
+    if inv.contributor_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="This invitation isn't for you.")
     inv.status = "declined"
     inv.responded_at = datetime.utcnow()
     db.commit()
     return {"ok": True, "invitation_id": inv.id, "status": "declined"}
 
-@router.post("/bounties/{bounty_id}/dispatch")
-def trigger_bounty_dispatch(bounty_id: str, db: Session = Depends(get_db)):
-    """Manually re-run autonomous scout matchmaker to find and invite top performers."""
+@router.post("/bounties/{bounty_id}/dispatch", dependencies=[Depends(require_internal_caller)])
+def trigger_bounty_dispatch(bounty_id: str, req: RequesterOnly, db: Session = Depends(get_db)):
+    """Re-run matching to invite suitable contributors to the owner's funded campaign."""
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == bounty_id).first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
+    if bounty.user_id != req.requester_user_id:
+        raise HTTPException(status_code=403, detail="You can only invite people to your own campaigns.")
+    if bounty.status != "active":
+        raise HTTPException(status_code=400, detail="Fund this campaign before inviting contributors.")
     invites = _auto_dispatch_bounty_invites(bounty, db)
     return {
         "ok": True,

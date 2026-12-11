@@ -6,7 +6,7 @@ from database.database import get_db, engine
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime
-import uuid, json, logging, httpx
+import uuid, json, logging, httpx, hashlib
 
 from cognitive_kernel.differential_privacy import (
     scrub_pii,
