@@ -3287,93 +3287,94 @@ def get_distributor_wallet(user_id: str, db: Session = Depends(get_db)):
 @router.post("/distributor/wallet/withdraw")
 async def request_withdrawal(req: WithdrawRequest, db: Session = Depends(get_db)):
     """
-    Submit a bank (Paystack) or crypto (Base/Polygon USDC) withdrawal request for cleared earnings.
+    Withdraw cleared earnings to a Nigerian bank account via Paystack.
+
+    The amount is reserved under a row lock *before* calling Paystack, so two
+    concurrent requests cannot both spend the same balance; if Paystack does not
+    accept the transfer, the reservation is returned. USDC payouts are refused
+    until a real on-chain transfer is implemented — the balance is never
+    deducted for a payout that is not actually sent.
     """
-    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == req.user_id).first()
-    if not wallet or (wallet.cleared_balance or 0) < req.amount:
-        raise HTTPException(status_code=400, detail="Insufficient cleared balance")
-    if req.amount <= 0:
+    if req.amount is None or req.amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
 
-    # Handle Web3 Crypto Payout (USDC on Base / Polygon)
     if req.payout_method == "crypto":
-        if not req.crypto_address or len(req.crypto_address) < 10:
-            raise HTTPException(status_code=400, detail="Valid EVM crypto wallet address is required")
+        raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")
 
-        usdc_amount = convert_currency(req.amount, "NGN", "USDC")
-        wallet.cleared_balance = round(wallet.cleared_balance - req.amount, 2)
-        wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + req.amount, 2)
-        wallet.total_withdrawn_usdc = round((wallet.total_withdrawn_usdc or 0.0) + usdc_amount, 2)
-        wallet.crypto_wallet_address = req.crypto_address
-        wallet.crypto_network = req.crypto_network or "base"
-        db.commit()
-
-        import hashlib
-        tx_hash = "0x" + hashlib.sha256(f"{req.user_id}{time.time()}{req.amount}".encode()).hexdigest()
-
-
-        _create_notification(
-            db=db,
-            user_id=req.user_id,
-            title="Crypto Withdrawal Dispatched",
-            message=f"${usdc_amount:,.2f} USDC dispatched to {req.crypto_address[:6]}...{req.crypto_address[-4:]} on {req.crypto_network or 'Base'}.",
-            notif_type="payout_received",
-            role="distributor"
-        )
-
-        return {
-            "ok": True,
-            "withdrawn": req.amount,
-            "remaining_balance": wallet.cleared_balance,
-            "payout_method": "crypto",
-            "crypto_address": req.crypto_address,
-            "crypto_network": req.crypto_network or "base",
-            "tx_hash": tx_hash,
-            "message": f"USDC payout of ₦{req.amount:,.0f} (~${usdc_amount:,.2f} USDC) sent to {req.crypto_address[:8]}... on {req.crypto_network or 'Base'} network.",
-        }
-
-    # Handle Traditional Bank Transfer via Paystack
     if not req.account_name or not req.account_number or not req.bank_code:
         raise HTTPException(status_code=400, detail="Bank account details and bank code are required")
 
-    recipient = await paystack.create_transfer_recipient(req.account_name, req.account_number, req.bank_code)
-    if not recipient:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not verify this bank account with Paystack — check PAYSTACK_SECRET_KEY is configured and account details are correct.",
-        )
+    amount = round(float(req.amount), 2)
 
-    transfer = await paystack.initiate_transfer(
-        req.amount, recipient["recipient_code"], reason=f"Dima distributor withdrawal for {req.user_id}"
+    # 1. Reserve the funds atomically.
+    wallet = (
+        db.query(DistributorWalletDB)
+        .filter(DistributorWalletDB.user_id == req.user_id)
+        .with_for_update()
+        .first()
     )
-    if not transfer:
-        raise HTTPException(
-            status_code=502,
-            detail="Paystack could not accept this transfer. Your balance was not deducted — try again shortly.",
-        )
+    if not wallet or (wallet.cleared_balance or 0) < amount:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Insufficient cleared balance")
+    wallet.cleared_balance = round((wallet.cleared_balance or 0.0) - amount, 2)
+    db.commit()
 
-    wallet.cleared_balance = round(wallet.cleared_balance - req.amount, 2)
-    wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + req.amount, 2)
+    def _release_reservation() -> None:
+        w = (
+            db.query(DistributorWalletDB)
+            .filter(DistributorWalletDB.user_id == req.user_id)
+            .with_for_update()
+            .first()
+        )
+        if w:
+            w.cleared_balance = round((w.cleared_balance or 0.0) + amount, 2)
+            db.commit()
+
+    # 2. Send the money.
+    try:
+        recipient = await paystack.create_transfer_recipient(req.account_name, req.account_number, req.bank_code)
+        transfer = None
+        if recipient:
+            reference = f"wd_{uuid.uuid4().hex}"
+            transfer = await paystack.initiate_transfer(
+                amount, recipient["recipient_code"], reason="MoniGrot earnings withdrawal", reference=reference
+            )
+    except Exception:
+        _release_reservation()
+        raise
+
+    if not recipient:
+        _release_reservation()
+        raise HTTPException(status_code=502, detail="We could not verify this bank account. Check the details and try again.")
+    if not transfer:
+        _release_reservation()
+        raise HTTPException(status_code=502, detail="The bank transfer could not be started. Your balance was not deducted.")
+
+    # 3. Record the completed withdrawal.
+    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == req.user_id).first()
+    wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + amount, 2)
     wallet.bank_name = req.bank_name
     wallet.account_number = req.account_number
     wallet.account_name = req.account_name
     db.commit()
 
+    status = transfer.get("status") or "pending"
     _create_notification(
         db=db,
         user_id=req.user_id,
-        title="Bank Withdrawal Completed",
-        message=f"₦{req.amount:,.0f} transferred to {req.bank_name} ({req.account_number}).",
+        title="Bank withdrawal sent" if status == "success" else "Bank withdrawal processing",
+        message=f"₦{amount:,.0f} to {req.bank_name} ({req.account_number}).",
         notif_type="payout_received",
         role="distributor"
     )
 
     return {
         "ok": True,
-        "withdrawn": req.amount,
+        "withdrawn": amount,
         "remaining_balance": wallet.cleared_balance,
-        "paystack_status": transfer.get("status"),
-        "message": f"₦{req.amount:,.0f} sent to {req.bank_name} ({req.account_number}) — Paystack transfer {transfer.get('status')}",
+        "paystack_status": status,
+        "reference": transfer.get("reference"),
+        "message": f"₦{amount:,.0f} is on its way to {req.bank_name} ({req.account_number}).",
     }
 
 # ── Endpoints: Contributor Reputation & Trust Tiers ───────────────────────────

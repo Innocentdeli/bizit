@@ -55,7 +55,9 @@ async def create_transfer_recipient(name: str, account_number: str, bank_code: s
         return None
 
 
-async def initiate_transfer(amount_ngn: float, recipient_code: str, reason: str) -> Optional[dict]:
+async def initiate_transfer(
+    amount_ngn: float, recipient_code: str, reason: str, reference: Optional[str] = None
+) -> Optional[dict]:
     """
     Pays out amount_ngn (in Naira — converted to kobo here) to a previously
     registered recipient. Returns {"status": ..., "transfer_code": ..., "reference": ...}
@@ -73,7 +75,13 @@ async def initiate_transfer(amount_ngn: float, recipient_code: str, reason: str)
             resp = await client.post(
                 f"{BASE_URL}/transfer",
                 headers=_headers(),
-                json={"source": "balance", "amount": round(amount_ngn * 100), "recipient": recipient_code, "reason": reason},
+                json={
+                    "source": "balance",
+                    "amount": round(amount_ngn * 100),
+                    "recipient": recipient_code,
+                    "reason": reason,
+                    **({"reference": reference} if reference else {}),
+                },
             )
             data = resp.json()
             if resp.status_code in (200, 201) and data.get("status"):
