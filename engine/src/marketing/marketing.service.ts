@@ -23,12 +23,11 @@ export class MarketingService {
         status: data.status || 'draft',
         startDate: data.startDate ? new Date(data.startDate) : null,
         endDate: data.endDate ? new Date(data.endDate) : null,
-        // Seed realistic mock metrics for demonstration
-        impressions: Math.floor(Math.random() * 50000),
-        clicks: Math.floor(Math.random() * 2000),
-        conversions: Math.floor(Math.random() * 200),
-        spent: parseFloat(data.budget) * (Math.random() * 0.7),
-        revenue: parseFloat(data.budget) * (Math.random() * 3 + 1),
+        impressions: Number(data.impressions) || 0,
+        clicks: Number(data.clicks) || 0,
+        conversions: Number(data.conversions) || 0,
+        spent: Number(data.spent) || 0,
+        revenue: Number(data.revenue) || 0,
       },
     });
   }
@@ -62,14 +61,11 @@ export class MarketingService {
   }
 
   async sendEmailCampaign(id: string) {
-    // In production: integrate with SendGrid/Mailchimp
     return this.prisma.emailCampaign.update({
       where: { id },
       data: {
         status: 'sent',
         sentAt: new Date(),
-        opens: Math.floor(Math.random() * 800),
-        clicks: Math.floor(Math.random() * 200),
       },
     });
   }
@@ -101,8 +97,8 @@ export class MarketingService {
       data: {
         status: 'published',
         publishedAt: new Date(),
-        likes: Math.floor(Math.random() * 500),
-        shares: Math.floor(Math.random() * 100),
+        likes: 0,
+        shares: 0,
       },
     });
   }

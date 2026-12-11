@@ -123,6 +123,73 @@ def start_organism():
         replace_existing=True,
     )
 
+    # ── Trustless Escrow Arbiter: scan & auto-release expired 72h conversions every 15 min ──
+    def _run_escrow_auto_release_cycle():
+        from database.database import SessionLocal
+        from routers.marketing_network import process_auto_releases
+        db = SessionLocal()
+        try:
+            res = process_auto_releases(db)
+            if res.get("processed", 0) > 0:
+                logger.info(f"🛡️ [ESCROW ARBITER] Auto-released {res['processed']} conversions (₦{res['total_amount_released']:,.0f})")
+        except Exception as e:
+            logger.warning(f"[ESCROW ARBITER] Cycle error: {e}")
+        finally:
+            db.close()
+
+    scheduler.add_job(
+        _run_escrow_auto_release_cycle,
+        trigger=IntervalTrigger(minutes=15),
+        id="escrow_auto_release_cycle",
+        name="Trustless Escrow 72h Arbiter",
+        replace_existing=True,
+    )
+
+    # ── Autonomous CPA Guard: scan live ad deployments & throttle budget if CPA breaches target ──
+    async def _run_ad_cpa_guard_cycle():
+        from routers.ads import run_autonomous_optimizer
+        from fastapi import BackgroundTasks
+        try:
+            bg = BackgroundTasks()
+            res = await run_autonomous_optimizer(bg)
+            if res.get("campaigns_throttled", 0) > 0:
+                logger.info(f"⚡ [CPA GUARD] Autonomously throttled {res['campaigns_throttled']} campaigns exceeding CAC ceiling.")
+        except Exception as e:
+            logger.warning(f"[CPA GUARD] Cycle error: {e}")
+
+    scheduler.add_job(
+        _async_wrap(_run_ad_cpa_guard_cycle),
+        trigger=IntervalTrigger(minutes=15),
+        id="ad_cpa_guard_cycle",
+        name="Autonomous Ad CPA Guard & Throttle",
+        replace_existing=True,
+    )
+
+    # ── Autonomous Omnichannel Dispatcher: scan & fire due scheduled posts every 60 seconds ──
+    def _run_omnichannel_dispatch_cycle():
+        import urllib.request
+        import json
+        try:
+            req = urllib.request.Request(
+                "http://localhost:3000/api/cron/omnichannel-dispatch",
+                headers={"User-Agent": "MoniGrot-Organism-Scheduler/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode())
+                if data.get("dispatchedCount", 0) > 0:
+                    logger.info(f"🚀 [OMNICHANNEL CRON] Autonomously dispatched {data['dispatchedCount']} scheduled posts across marketing hubs.")
+        except Exception as e:
+            # Next.js may be warming up or idle; silent pass with debug log
+            logger.debug(f"[OMNICHANNEL CRON] Heartbeat checked: {e}")
+
+    scheduler.add_job(
+        _run_omnichannel_dispatch_cycle,
+        trigger=IntervalTrigger(seconds=60),
+        id="omnichannel_dispatch_cycle",
+        name="Autonomous Omnichannel Dispatch Engine",
+        replace_existing=True,
+    )
+
     # ── Immediate boot cycle: run everything NOW on startup ──
     scheduler.add_job(
         run_organism_cycle_sync,
@@ -130,6 +197,7 @@ def start_organism():
         name="Boot Cycle (Immediate)",
         replace_existing=True,
     )
+
 
     scheduler.start()
     logger.info("✅ BIZIT Organism is ALIVE. Autonomous cycles active.")

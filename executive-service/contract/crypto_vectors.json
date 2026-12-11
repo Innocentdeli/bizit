@@ -1,0 +1,18 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "keyId": "630dcd29",
+  "vectors": [
+    {
+      "encrypted": "enc:v1:630dcd29:AAECAwQFBgcICQoL:AkOXWeiWo3XpI_jz7p0XBua4NCwE0P659SyZfOnbkv46VA",
+      "plaintext": "EAAB-sandbox_token"
+    },
+    {
+      "encrypted": "enc:v1:630dcd29:AAECAwQFBgcICQoL:NGmJd6yTp0S4cN_zU2ne859309r0POMC_pVHmTM3iA",
+      "plaintext": "sk_live_51Hx…"
+    },
+    {
+      "encrypted": "enc:v1:630dcd29:AAECAwQFBgcICQoL:hL642GqGAaPpgj6mQXbs_KOi6F-VFbPugCcQWARfQG7QY9OWF94",
+      "plaintext": "ünïcødé-🔑 token"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma.service';
 
 @Injectable()
@@ -49,7 +50,7 @@ export class GrowthEngineService {
   }
 
   async createReferralLink(userId: string) {
-    const code = Math.random().toString(36).substring(2, 10).toUpperCase();
+    const code = crypto.randomBytes(4).toString('hex').toUpperCase();
     return this.prisma.referralLink.create({
       data: {
         userId,

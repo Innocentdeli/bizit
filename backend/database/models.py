@@ -226,3 +226,33 @@ class User(Base):
     business_id = Column(String, ForeignKey("businesses.id"), nullable=True)
     
     business = relationship("Business")
+
+
+import uuid
+
+class Lead(Base):
+    __tablename__ = "Lead"
+
+    id = Column(String, primary_key=True, default=lambda: f"lead_{uuid.uuid4().hex[:10]}")
+    name = Column(String, nullable=False, default="Lead")
+    company = Column(String, default="")
+    email = Column(String, nullable=True)
+    phone = Column(String, nullable=True)
+    stage = Column(String, default="New Lead")
+    value = Column(Float, default=0.0)
+    source = Column(String, nullable=True)
+    tags = Column(String, nullable=True)
+    assignee_id = Column("assigneeId", String, nullable=True)
+    created_at = Column("createdAt", DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column("updatedAt", DateTime, default=datetime.datetime.utcnow)
+
+
+class Activity(Base):
+    __tablename__ = "Activity"
+
+    id = Column(String, primary_key=True, default=lambda: f"act_{uuid.uuid4().hex[:10]}")
+    type = Column(String, default="Note")
+    description = Column(String, default="")
+    lead_id = Column("leadId", String, nullable=True)
+    created_at = Column("createdAt", DateTime, default=datetime.datetime.utcnow)
+

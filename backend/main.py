@@ -13,7 +13,7 @@ sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 # Import Routers
 from routers import search, chat, business, map_intel, admin, market_intel, reviews, analytics, recommendations, monetization, ranking, integrations, data_pipeline, ads, ai_kernel, ecosystem, autonomous_executive, organism, inquiries, appointments, social, auth, boardroom
 from routers import brand, growth_loop, scale_mode, simulation, execution_hub
-from routers import marketing_network, marketing_os
+from routers import marketing_network, marketing_os, federated_intelligence, data_sovereignty, store_connectors, whatsapp, attribution_capi, team_rbac
 from organism.scheduler import start_organism, stop_organism
 
 
@@ -55,6 +55,11 @@ app.add_middleware(
         "http://127.0.0.1:3002",
         "http://127.0.0.1:3003",
         "http://127.0.0.1:3004",
+        # Production
+        "https://monigrot.com",
+        "https://pulse.monigrot.com",
+        "https://engine.monigrot.com",
+        "https://executive.monigrot.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -94,6 +99,12 @@ app.include_router(simulation.router, prefix="/simulation", tags=["📊 Monte Ca
 app.include_router(execution_hub.router, prefix="/execution-hub", tags=["🚀 Sovereign Execution Hub"])
 app.include_router(marketing_network.router, prefix="/network", tags=["🌐 Global Marketing Network"])
 app.include_router(marketing_os.router, prefix="/marketing-os", tags=["🧠 Autonomous Marketing OS"])
+app.include_router(federated_intelligence.router, prefix="/federated", tags=["🧠 Federated Growth Intelligence"])
+app.include_router(data_sovereignty.router, prefix="/sovereignty", tags=["🛡️ Data Sovereignty & Custom SMTP"])
+app.include_router(store_connectors.router, prefix="/store", tags=["🛒 1-Click Store & Payment Connectors"])
+app.include_router(whatsapp.router, prefix="/whatsapp", tags=["💬 Native WhatsApp Cloud API & CRM Inbox"])
+app.include_router(attribution_capi.router, prefix="/attribution", tags=["🎯 Closed-Loop Attribution & CAPI"])
+app.include_router(team_rbac.router, prefix="/team", tags=["👥 Multi-User Team Roles & Agency Sub-Accounts"])
 
 @app.get("/")
 async def root():
@@ -111,7 +122,13 @@ async def root():
 
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy", "database": "mock_json"}
+    from sqlalchemy import text
+    try:
+        with database.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {"status": "healthy", "database": "postgresql"}
+    except Exception as e:
+        return {"status": "degraded", "database": "error", "detail": str(e)}
 
 if __name__ == "__main__":
     import uvicorn

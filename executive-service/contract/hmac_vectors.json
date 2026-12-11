@@ -1,0 +1,42 @@
+[
+  {
+    "body": "{\"topic\":\"Grow repeat sales\"}",
+    "method": "POST",
+    "path": "/v1/boardroom/sessions",
+    "query": "",
+    "secret": "s3cr3t",
+    "signature": "7c170985e5b66cec873e6a803e36fba19e3004b8fc135c41ab9e37a1b408ecf4",
+    "ts": "1700000000",
+    "user": "u1"
+  },
+  {
+    "body": "",
+    "method": "GET",
+    "path": "/v1/sessions",
+    "query": "kind=boardroom&limit=20",
+    "secret": "s3cr3t",
+    "signature": "e1e3355f6ee583982f6a1672a4658ba5815f16c8b09f2d12eb6c92dd61c279af",
+    "ts": "1700000001",
+    "user": "u1"
+  },
+  {
+    "body": "{\"promptAddendum\":\"Naira ₦ pricing — focus\"}",
+    "method": "PATCH",
+    "path": "/v1/admin/agents/sales",
+    "query": "",
+    "secret": "ünïcødé-🔑",
+    "signature": "baa8b429af6f2376c0742cc9d4e3ea1c78abaea78305a056e0b39423b7756dde",
+    "ts": "1700000002",
+    "user": "admin_1"
+  },
+  {
+    "body": "{}",
+    "method": "PUT",
+    "path": "/v1/autopilot",
+    "query": "",
+    "secret": "s3cr3t",
+    "signature": "261a75c4a37a4277df20d05cf6727b1d8f530dda91e0c6b1cce619692ef55435",
+    "ts": "1700000003",
+    "user": ""
+  }
+]

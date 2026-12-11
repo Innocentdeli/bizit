@@ -4,8 +4,17 @@ import { BillingService } from './billing/billing.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { rawBody: true });
-  app.enableCors(); // Allow Next.js to call it
-  await app.listen(process.env.PORT ?? 3001);
+  app.enableCors({
+    origin: [
+      'https://monigrot.com',
+      'https://www.monigrot.com',
+      'https://engine.monigrot.com',
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ],
+    credentials: true,
+  });
+  await app.listen(process.env.PORT ?? 3001, process.env.HOST ?? '127.0.0.1');
 
   // Seed default subscription plans on startup
   const billingService = app.get(BillingService);

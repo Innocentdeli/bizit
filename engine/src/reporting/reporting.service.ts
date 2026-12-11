@@ -58,19 +58,34 @@ export class ReportingService {
   async generateReport(clientId: string) {
     this.logger.log(`Generating manual report for client: ${clientId}`);
     
-    // 1. Gather mocked/aggregated data
-    // In a real app, we'd query CampaignMetric and summarize it.
+    // 1. Aggregate real campaign & lead metrics from PostgreSQL
+    const [campaignAgg, metricAgg, leadsCount] = await Promise.all([
+      this.prisma.adCampaign.aggregate({
+        _sum: { spent: true, impressions: true, clicks: true, conversions: true, revenue: true },
+      }),
+      this.prisma.campaignMetric.aggregate({
+        _sum: { spend: true, impressions: true, clicks: true, conversions: true, revenue: true },
+      }),
+      this.prisma.lead.count(),
+    ]);
+
+    const spend = (campaignAgg._sum.spent || 0) + (metricAgg._sum.spend || 0);
+    const impressions = (campaignAgg._sum.impressions || 0) + (metricAgg._sum.impressions || 0);
+    const clicks = (campaignAgg._sum.clicks || 0) + (metricAgg._sum.clicks || 0);
+    const conversions = (campaignAgg._sum.conversions || 0) + (metricAgg._sum.conversions || 0);
+    const revenue = (campaignAgg._sum.revenue || 0) + (metricAgg._sum.revenue || 0);
+
     const metricsData = {
-      spend: 12500,
-      impressions: 450000,
-      clicks: 12500,
-      conversions: 850,
-      revenue: 45000,
+      spend,
+      impressions,
+      clicks,
+      conversions,
+      revenue,
       funnel: [
-        { stage: 'Impressions', value: 450000 },
-        { stage: 'Clicks', value: 12500 },
-        { stage: 'Leads', value: 2500 },
-        { stage: 'Conversions', value: 850 },
+        { stage: 'Impressions', value: impressions },
+        { stage: 'Clicks', value: clicks },
+        { stage: 'Leads', value: leadsCount },
+        { stage: 'Conversions', value: conversions },
       ]
     };
 

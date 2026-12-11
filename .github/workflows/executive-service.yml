@@ -1,0 +1,105 @@
+name: executive-service
+
+on:
+  push:
+    paths: ["executive-service/**", ".github/workflows/executive-service.yml"]
+  pull_request:
+    paths: ["executive-service/**", ".github/workflows/executive-service.yml"]
+  workflow_dispatch:
+    inputs:
+      run_evals:
+        description: "Run the LLM evaluation suite against the real model"
+        type: boolean
+        default: false
+      judge:
+        description: "Add LLM-as-judge rubric scoring"
+        type: boolean
+        default: false
+
+concurrency:
+  group: executive-service-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: executive-service
+
+jobs:
+  quality:
+    name: Lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: exec_ci_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Empty DB → the suite provisions it from contract/schema.sql (Prisma schema snapshot).
+      TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/exec_ci_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: executive-service/pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: Format
+        run: ruff format --check src tests
+      - name: Lint
+        run: ruff check src tests
+      - name: Types (strict)
+        run: mypy
+      - name: Contract artifacts are fresh
+        run: |
+          python -m executive_service.contract
+          git diff --exit-code -- contract/ || (echo "::error::contract/ is stale — run python -m executive_service.contract and commit" && exit 1)
+      - name: Unit + integration tests
+        run: pytest -q
+
+  evals:
+    name: LLM evaluation suite
+    if: github.event_name == 'workflow_dispatch' && inputs.run_evals
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: exec_eval_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/exec_eval_test
+      EXECUTIVE_SERVICE_SECRET: ci-only
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: executive-service/pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: Provision schema
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f contract/schema.sql
+      - name: Run evals
+        run: python -m executive_service.evals --min-pass-rate 0.85 ${{ inputs.judge && '--judge' || '' }}
+      - name: Publish report
+        if: always()
+        run: cat eval-reports/evals-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: executive-service/eval-reports/

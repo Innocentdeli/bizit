@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database.database import get_db
-from database.models import Business, AdCampaign
+from database.models import Business, AdCampaign, Lead
 from pydantic import BaseModel
 from typing import List
 import random
@@ -20,19 +20,36 @@ class SimulationRunRequest(BaseModel):
 @router.get("/inputs")
 def get_simulation_inputs(business_id: str = "default", db: Session = Depends(get_db)):
     biz = db.query(Business).filter(Business.id == business_id).first()
-    lead_count = float(biz.leads) if biz else 30.0
+    
+    # Query real PostgreSQL CRM leads
+    real_leads = db.query(Lead).all()
+    if real_leads and len(real_leads) > 0:
+        lead_count = float(len(real_leads))
+        closed_leads = [l for l in real_leads if (l.stage or "").lower() in ["closed won", "won", "closed"]]
+        close_rate = round(max(0.05, len(closed_leads) / len(real_leads)), 3)
+        values = [float(l.value) for l in real_leads if l.value and float(l.value) > 0]
+        avg_deal_value = round(sum(values) / len(values), 2) if values else 15000.0
+    else:
+        lead_count = float(biz.leads) if biz and biz.leads else 12.0
+        close_rate = 0.20
+        avg_deal_value = 15000.0
+
     campaigns = db.query(AdCampaign).filter(
         AdCampaign.business_id == business_id, AdCampaign.status == "ACTIVE").all()
-    monthly_ad_spend = sum(float(c.budget) for c in campaigns if c.budget) or 2000.0
-    avg_deal_value = 5000.0
-    close_rate = 0.25
+    monthly_ad_spend = sum(float(c.budget) for c in campaigns if c.budget) or 25000.0
+    
     cac = monthly_ad_spend / max(lead_count, 1)
     monthly_revenue_estimate = lead_count * avg_deal_value * close_rate
     roas = monthly_revenue_estimate / max(monthly_ad_spend, 1)
-    return {"lead_count": lead_count, "avg_deal_value": avg_deal_value,
-            "close_rate": close_rate, "monthly_ad_spend": monthly_ad_spend,
-            "cac": round(cac, 2), "monthly_revenue_estimate": round(monthly_revenue_estimate, 2),
-            "roas": round(roas, 2)}
+    return {
+        "lead_count": lead_count,
+        "avg_deal_value": avg_deal_value,
+        "close_rate": close_rate,
+        "monthly_ad_spend": monthly_ad_spend,
+        "cac": round(cac, 2),
+        "monthly_revenue_estimate": round(monthly_revenue_estimate, 2),
+        "roas": round(roas, 2)
+    }
 
 @router.post("/run")
 def run_simulation(req: SimulationRunRequest):

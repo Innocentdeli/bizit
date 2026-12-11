@@ -93,14 +93,44 @@ services:
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002"]
     restart: always
 
-  bizit-dashboard:
+  executive-service:
     profiles: ["full"]
     build:
-      context: .
-      dockerfile: frontend/dashboard/Dockerfile
-    container_name: bizit_dashboard
-    ports:
-      - "${DASHBOARD_PORT:-3000}:3000"
+      context: ./executive-service
+      dockerfile: Dockerfile
+    container_name: bizit_executive_service
     depends_on:
-      - bizit-api
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    ports:
+      - "${EXECUTIVE_PORT:-8010}:8010"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-bizit}
+      - REDIS_URL=redis://redis:6379/0
+      - EXECUTIVE_SERVICE_SECRET=${EXECUTIVE_SERVICE_SECRET:-local_dev_executive_secret_key_32_chars}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - EXECUTIVE_AI_MOCK=${EXECUTIVE_AI_MOCK:-0}
+      - APP_ENV=development
+    restart: always
+
+  bizit-engine:
+    profiles: ["full"]
+    build:
+      context: ./engine
+      dockerfile: Dockerfile
+    container_name: bizit_engine
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    ports:
+      - "${ENGINE_PORT:-3001}:3001"
+    environment:
+      - PORT=3001
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-bizit}
     restart: always

@@ -1,0 +1,1356 @@
+{
+  "$defs": {
+    "ActionItemView": {
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "dueAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "estimatedCost": {
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kpi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerAgentId": {
+          "type": "string"
+        },
+        "policyReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "requiresApproval": {
+          "type": "boolean"
+        },
+        "result": {
+          "default": null
+        },
+        "riskLevel": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "ownerAgentId",
+        "type",
+        "title",
+        "rationale",
+        "priority",
+        "kpi",
+        "estimatedCost",
+        "riskLevel",
+        "status",
+        "requiresApproval",
+        "policyReason",
+        "dueAt",
+        "createdAt",
+        "result",
+        "error"
+      ],
+      "title": "ActionItemView",
+      "type": "object"
+    },
+    "ActionsCreated": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionItemView"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "actions_created",
+          "default": "actions_created",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "actions"
+      ],
+      "title": "ActionsCreated",
+      "type": "object"
+    },
+    "AgentFailed": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor",
+            "chair"
+          ],
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "round": {
+          "type": "integer"
+        },
+        "type": {
+          "const": "agent_failed",
+          "default": "agent_failed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "round",
+        "error"
+      ],
+      "title": "AgentFailed",
+      "type": "object"
+    },
+    "AgentPositionEvent": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "degraded": {
+          "default": false,
+          "type": "boolean"
+        },
+        "position": {
+          "$ref": "#/$defs/ExecutivePosition"
+        },
+        "round": {
+          "const": 1,
+          "default": 1,
+          "type": "integer"
+        },
+        "type": {
+          "const": "agent_position",
+          "default": "agent_position",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "round",
+        "position",
+        "degraded"
+      ],
+      "title": "AgentPositionEvent",
+      "type": "object"
+    },
+    "AgentRebuttalEvent": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "rebuttal": {
+          "$ref": "#/$defs/ExecutiveRebuttal"
+        },
+        "round": {
+          "const": 2,
+          "default": 2,
+          "type": "integer"
+        },
+        "type": {
+          "const": "agent_rebuttal",
+          "default": "agent_rebuttal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "round",
+        "rebuttal"
+      ],
+      "title": "AgentRebuttalEvent",
+      "type": "object"
+    },
+    "AgentRef": {
+      "properties": {
+        "id": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "AgentRef",
+      "type": "object"
+    },
+    "AgentThinking": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor",
+            "chair"
+          ],
+          "type": "string"
+        },
+        "round": {
+          "type": "integer"
+        },
+        "type": {
+          "const": "agent_thinking",
+          "default": "agent_thinking",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "round"
+      ],
+      "title": "AgentThinking",
+      "type": "object"
+    },
+    "AgentTool": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor",
+            "chair"
+          ],
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "type": {
+          "const": "agent_tool",
+          "default": "agent_tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "tool"
+      ],
+      "title": "AgentTool",
+      "type": "object"
+    },
+    "BoardEvent": {
+      "description": "One NDJSON line of a board session stream (each line also carries a `seq`).",
+      "discriminator": {
+        "mapping": {
+          "actions_created": "#/$defs/ActionsCreated",
+          "agent_failed": "#/$defs/AgentFailed",
+          "agent_position": "#/$defs/AgentPositionEvent",
+          "agent_rebuttal": "#/$defs/AgentRebuttalEvent",
+          "agent_thinking": "#/$defs/AgentThinking",
+          "agent_tool": "#/$defs/AgentTool",
+          "consensus": "#/$defs/ConsensusEvent",
+          "lead_selected": "#/$defs/LeadSelected",
+          "resolution": "#/$defs/ResolutionEvent",
+          "session_completed": "#/$defs/SessionCompleted",
+          "session_failed": "#/$defs/SessionFailed",
+          "session_started": "#/$defs/SessionStarted",
+          "snapshot_ready": "#/$defs/SnapshotReady"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SessionStarted"
+        },
+        {
+          "$ref": "#/$defs/SnapshotReady"
+        },
+        {
+          "$ref": "#/$defs/AgentThinking"
+        },
+        {
+          "$ref": "#/$defs/AgentTool"
+        },
+        {
+          "$ref": "#/$defs/AgentPositionEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentRebuttalEvent"
+        },
+        {
+          "$ref": "#/$defs/AgentFailed"
+        },
+        {
+          "$ref": "#/$defs/LeadSelected"
+        },
+        {
+          "$ref": "#/$defs/ConsensusEvent"
+        },
+        {
+          "$ref": "#/$defs/ResolutionEvent"
+        },
+        {
+          "$ref": "#/$defs/ActionsCreated"
+        },
+        {
+          "$ref": "#/$defs/SessionCompleted"
+        },
+        {
+          "$ref": "#/$defs/SessionFailed"
+        }
+      ],
+      "title": "BoardEvent"
+    },
+    "ChairResolution": {
+      "description": "The board's binding resolution.",
+      "properties": {
+        "actions": {
+          "description": "2-6 actions, ordered by execution sequence",
+          "items": {
+            "$ref": "#/$defs/ProposedAction"
+          },
+          "type": "array"
+        },
+        "conditions": {
+          "description": "Binding conditions / guardrails / kill-criteria",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "approve_with_conditions",
+            "defer",
+            "reject"
+          ],
+          "type": "string"
+        },
+        "dissent": {
+          "description": "Faithful record of opposing/conditional views",
+          "items": {
+            "$ref": "#/$defs/Dissent"
+          },
+          "type": "array"
+        },
+        "rationale": {
+          "description": "Why — weighing the executives' arguments (max ~120 words)",
+          "type": "string"
+        },
+        "resolution": {
+          "description": "The board's mandate in 1-2 decisive sentences",
+          "type": "string"
+        },
+        "reviewInDays": {
+          "type": "integer"
+        },
+        "risks": {
+          "items": {
+            "$ref": "#/$defs/Risk"
+          },
+          "type": "array"
+        },
+        "successMetrics": {
+          "description": "1-4 metrics with baseline from the data and target",
+          "items": {
+            "$ref": "#/$defs/SuccessMetric"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "resolution",
+        "rationale",
+        "dissent",
+        "conditions",
+        "risks",
+        "successMetrics",
+        "actions",
+        "reviewInDays"
+      ],
+      "title": "ChairResolution",
+      "type": "object"
+    },
+    "CmoPlan": {
+      "description": "The CMO's growth-cycle plan.",
+      "properties": {
+        "actions": {
+          "description": "Actions for this cycle, ordered by execution sequence",
+          "items": {
+            "$ref": "#/$defs/ProposedAction"
+          },
+          "type": "array"
+        },
+        "diagnosis": {
+          "description": "The single biggest growth constraint right now, with numbers (max ~80 words)",
+          "type": "string"
+        },
+        "noActionReason": {
+          "description": "If you propose no actions, explain why; otherwise empty string",
+          "type": "string"
+        },
+        "northStarMetric": {
+          "description": "The metric this cycle optimises, with current value",
+          "type": "string"
+        },
+        "opportunities": {
+          "description": "1-3 ranked opportunities",
+          "items": {
+            "$ref": "#/$defs/Opportunity"
+          },
+          "type": "array"
+        },
+        "successMetrics": {
+          "description": "1-3 measurable metrics this cycle should move",
+          "items": {
+            "$ref": "#/$defs/SuccessMetric"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "diagnosis",
+        "northStarMetric",
+        "opportunities",
+        "actions",
+        "successMetrics",
+        "noActionReason"
+      ],
+      "title": "CmoPlan",
+      "type": "object"
+    },
+    "ConsensusBreakdown": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "effectiveWeight": {
+          "type": "number"
+        },
+        "stance": {
+          "enum": [
+            "support",
+            "conditional",
+            "oppose",
+            "abstain"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "stance",
+        "effectiveWeight"
+      ],
+      "title": "ConsensusBreakdown",
+      "type": "object"
+    },
+    "ConsensusEvent": {
+      "properties": {
+        "consensus": {
+          "$ref": "#/$defs/ConsensusResult"
+        },
+        "type": {
+          "const": "consensus",
+          "default": "consensus",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "consensus"
+      ],
+      "title": "ConsensusEvent",
+      "type": "object"
+    },
+    "ConsensusResult": {
+      "properties": {
+        "abstainCount": {
+          "type": "integer"
+        },
+        "agreementPct": {
+          "type": "integer"
+        },
+        "breakdown": {
+          "items": {
+            "$ref": "#/$defs/ConsensusBreakdown"
+          },
+          "type": "array"
+        },
+        "label": {
+          "enum": [
+            "unanimous",
+            "strong",
+            "majority",
+            "divided",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        "opposeWeight": {
+          "type": "number"
+        },
+        "supportWeight": {
+          "type": "number"
+        },
+        "vetoes": {
+          "items": {
+            "enum": [
+              "strategy",
+              "finance",
+              "sales",
+              "marketing",
+              "operations",
+              "doctor"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "voters": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agreementPct",
+        "label",
+        "supportWeight",
+        "opposeWeight",
+        "abstainCount",
+        "voters",
+        "vetoes",
+        "breakdown"
+      ],
+      "title": "ConsensusResult",
+      "type": "object"
+    },
+    "Dissent": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "summary"
+      ],
+      "title": "Dissent",
+      "type": "object"
+    },
+    "EvidencePoint": {
+      "properties": {
+        "interpretation": {
+          "description": "One sentence on what it means for this decision",
+          "type": "string"
+        },
+        "metric": {
+          "description": "Metric name, e.g. 'Win rate' or 'Meta Ads ROAS (30d)'",
+          "type": "string"
+        },
+        "source": {
+          "description": "Where it came from: briefing section or tool name",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value exactly as found in the data, or 'not tracked'",
+          "type": "string"
+        }
+      },
+      "required": [
+        "metric",
+        "value",
+        "source",
+        "interpretation"
+      ],
+      "title": "EvidencePoint",
+      "type": "object"
+    },
+    "ExecutivePosition": {
+      "description": "An executive's independent round-1 position.",
+      "properties": {
+        "analysis": {
+          "description": "Your reasoning from your domain lens, citing numbers (max ~120 words)",
+          "type": "string"
+        },
+        "conditions": {
+          "description": "Conditions that must hold for your support (empty if none)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "confidence": {
+          "description": "0.0-1.0 confidence in your stance given data quality",
+          "type": "number"
+        },
+        "evidence": {
+          "description": "2-5 data points you relied on",
+          "items": {
+            "$ref": "#/$defs/EvidencePoint"
+          },
+          "type": "array"
+        },
+        "headline": {
+          "description": "Your position in one sentence (max ~20 words)",
+          "type": "string"
+        },
+        "questionsForBoard": {
+          "description": "0-2 pointed questions for other executives",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "recommendations": {
+          "description": "1-4 concrete, specific recommendations",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "relevance": {
+          "description": "0.0-1.0 how central this topic is to your domain",
+          "type": "number"
+        },
+        "risks": {
+          "description": "0-4 risks from your domain",
+          "items": {
+            "$ref": "#/$defs/Risk"
+          },
+          "type": "array"
+        },
+        "stance": {
+          "description": "support = endorse as framed; conditional = endorse only if conditions are met; oppose = recommend against; abstain = outside your domain or insufficient data",
+          "enum": [
+            "support",
+            "conditional",
+            "oppose",
+            "abstain"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stance",
+        "headline",
+        "analysis",
+        "evidence",
+        "risks",
+        "recommendations",
+        "conditions",
+        "questionsForBoard",
+        "confidence",
+        "relevance"
+      ],
+      "title": "ExecutivePosition",
+      "type": "object"
+    },
+    "ExecutiveRebuttal": {
+      "description": "Round-2 cross-examination.",
+      "properties": {
+        "changeReason": {
+          "description": "Why your stance changed or held, referencing other executives' arguments",
+          "type": "string"
+        },
+        "confidence": {
+          "description": "0.0-1.0",
+          "type": "number"
+        },
+        "finalStance": {
+          "enum": [
+            "support",
+            "conditional",
+            "oppose",
+            "abstain"
+          ],
+          "type": "string"
+        },
+        "responses": {
+          "description": "1-3 responses to the most consequential points",
+          "items": {
+            "$ref": "#/$defs/RebuttalResponse"
+          },
+          "type": "array"
+        },
+        "stanceChanged": {
+          "type": "boolean"
+        },
+        "updatedRecommendation": {
+          "description": "Your single most important recommendation after debate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finalStance",
+        "stanceChanged",
+        "changeReason",
+        "responses",
+        "updatedRecommendation",
+        "confidence"
+      ],
+      "title": "ExecutiveRebuttal",
+      "type": "object"
+    },
+    "LeadRank": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "agentId",
+        "score"
+      ],
+      "title": "LeadRank",
+      "type": "object"
+    },
+    "LeadSelected": {
+      "properties": {
+        "agentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "ranking": {
+          "items": {
+            "$ref": "#/$defs/LeadRank"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "lead_selected",
+          "default": "lead_selected",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "agentId",
+        "ranking"
+      ],
+      "title": "LeadSelected",
+      "type": "object"
+    },
+    "Opportunity": {
+      "properties": {
+        "evidence": {
+          "type": "string"
+        },
+        "expectedImpact": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "evidence",
+        "expectedImpact"
+      ],
+      "title": "Opportunity",
+      "type": "object"
+    },
+    "OutcomeReviewView": {
+      "properties": {
+        "baselineValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "direction": {
+          "type": "string"
+        },
+        "evaluatedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "metricKey": {
+          "type": "string"
+        },
+        "metricLabel": {
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewAt": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "targetValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "metricKey",
+        "metricLabel",
+        "direction",
+        "baselineValue",
+        "targetValue",
+        "observedValue",
+        "reviewAt",
+        "status",
+        "evaluatedAt",
+        "note"
+      ],
+      "title": "OutcomeReviewView",
+      "type": "object"
+    },
+    "ProposedAction": {
+      "properties": {
+        "dueInDays": {
+          "type": "integer"
+        },
+        "estimatedCost": {
+          "description": "Money committed by this action in the business currency (0 if none)",
+          "type": "number"
+        },
+        "kpi": {
+          "description": "The metric this action moves",
+          "type": "string"
+        },
+        "ownerAgentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        },
+        "payloadJson": {
+          "description": "JSON-encoded payload matching the catalog contract for this type; '{}' for advisory",
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ],
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why this action, tied to the evidence (max ~50 words)",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target value and timeframe for that metric",
+          "type": "string"
+        },
+        "title": {
+          "description": "Imperative, specific title (max ~12 words)",
+          "type": "string"
+        },
+        "type": {
+          "description": "An action type from the ACTION CATALOG, or 'advisory'",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ownerAgentId",
+        "title",
+        "rationale",
+        "priority",
+        "kpi",
+        "target",
+        "dueInDays",
+        "estimatedCost"
+      ],
+      "title": "ProposedAction",
+      "type": "object"
+    },
+    "RebuttalResponse": {
+      "properties": {
+        "agreement": {
+          "enum": [
+            "agree",
+            "partially_agree",
+            "disagree"
+          ],
+          "type": "string"
+        },
+        "point": {
+          "description": "Your direct response to their argument",
+          "type": "string"
+        },
+        "toAgentId": {
+          "enum": [
+            "strategy",
+            "finance",
+            "sales",
+            "marketing",
+            "operations",
+            "doctor"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "toAgentId",
+        "point",
+        "agreement"
+      ],
+      "title": "RebuttalResponse",
+      "type": "object"
+    },
+    "ResolutionEvent": {
+      "properties": {
+        "requiresApproval": {
+          "type": "boolean"
+        },
+        "resolution": {
+          "$ref": "#/$defs/ChairResolution"
+        },
+        "type": {
+          "const": "resolution",
+          "default": "resolution",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "resolution",
+        "requiresApproval"
+      ],
+      "title": "ResolutionEvent",
+      "type": "object"
+    },
+    "Risk": {
+      "properties": {
+        "mitigation": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "risk",
+        "severity",
+        "mitigation"
+      ],
+      "title": "Risk",
+      "type": "object"
+    },
+    "SessionCompleted": {
+      "properties": {
+        "creditsCharged": {
+          "type": "integer"
+        },
+        "durationMs": {
+          "type": "integer"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "session_completed",
+          "default": "session_completed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "durationMs",
+        "creditsCharged"
+      ],
+      "title": "SessionCompleted",
+      "type": "object"
+    },
+    "SessionFailed": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "session_failed",
+          "default": "session_failed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "error",
+        "code"
+      ],
+      "title": "SessionFailed",
+      "type": "object"
+    },
+    "SessionStarted": {
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentRef"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "type": {
+          "const": "session_started",
+          "default": "session_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "topic",
+        "agents"
+      ],
+      "title": "SessionStarted",
+      "type": "object"
+    },
+    "SnapshotReady": {
+      "properties": {
+        "dataGaps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dataSources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "snapshot_ready",
+          "default": "snapshot_ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "dataSources",
+        "dataGaps"
+      ],
+      "title": "SnapshotReady",
+      "type": "object"
+    },
+    "SuccessMetric": {
+      "properties": {
+        "baseline": {
+          "description": "Current value as text, from the data, or 'not tracked'",
+          "type": "string"
+        },
+        "baselineValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Current numeric value from the METRICS list, or null"
+        },
+        "direction": {
+          "description": "Which way is better",
+          "enum": [
+            "increase",
+            "decrease"
+          ],
+          "type": "string"
+        },
+        "metric": {
+          "description": "Human-readable metric name",
+          "type": "string"
+        },
+        "metricKey": {
+          "description": "A measurable metric key from the METRICS list, or 'custom'",
+          "enum": [
+            "win_rate_pct",
+            "new_leads_30d",
+            "stale_open_leads",
+            "open_pipeline_value",
+            "paid_spend_30d",
+            "blended_roas_30d",
+            "blended_cpa_30d",
+            "attributed_revenue_30d",
+            "attributed_net_profit_30d",
+            "attributed_orders_30d",
+            "contribution_margin_pct_30d",
+            "cod_failure_rate_pct",
+            "delivery_success_pct",
+            "email_open_rate_pct",
+            "whatsapp_unanswered_threads_7d",
+            "overdue_tasks",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "reviewInDays": {
+          "type": "integer"
+        },
+        "target": {
+          "description": "Target as text, with timeframe",
+          "type": "string"
+        },
+        "targetValue": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Numeric target in the same unit as the metric, or null"
+        }
+      },
+      "required": [
+        "metricKey",
+        "metric",
+        "direction",
+        "baseline",
+        "baselineValue",
+        "target",
+        "targetValue",
+        "reviewInDays"
+      ],
+      "title": "SuccessMetric",
+      "type": "object"
+    }
+  },
+  "description": "Root container — exists only so every wire model lands in one schema document.",
+  "properties": {
+    "actionItemView": {
+      "$ref": "#/$defs/ActionItemView"
+    },
+    "boardEvent": {
+      "$ref": "#/$defs/BoardEvent"
+    },
+    "chairResolution": {
+      "$ref": "#/$defs/ChairResolution"
+    },
+    "cmoPlan": {
+      "$ref": "#/$defs/CmoPlan"
+    },
+    "consensusResult": {
+      "$ref": "#/$defs/ConsensusResult"
+    },
+    "executivePosition": {
+      "$ref": "#/$defs/ExecutivePosition"
+    },
+    "executiveRebuttal": {
+      "$ref": "#/$defs/ExecutiveRebuttal"
+    },
+    "outcomeReviewView": {
+      "$ref": "#/$defs/OutcomeReviewView"
+    }
+  },
+  "required": [
+    "boardEvent",
+    "actionItemView",
+    "outcomeReviewView",
+    "consensusResult",
+    "chairResolution",
+    "executivePosition",
+    "executiveRebuttal",
+    "cmoPlan"
+  ],
+  "title": "WireContract",
+  "type": "object"
+}
