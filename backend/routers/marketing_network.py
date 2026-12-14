@@ -320,6 +320,9 @@ def _goal_to_dict(g: MarketGoalDB, db: Session, include_related=True):
             d["cac_status"] = "critical"
     else:
         d["cac_status"] = "healthy"
+    from routers.marketing_os import goal_campaigns  # lazy: marketing_os imports this module lazily too
+    d.update(goal_campaigns(db, g.id))
+    d["budget_unassigned"] = round(max(0.0, (g.budget_total or 0.0) - d["campaign_totals"]["budget_committed"]), 2)
     if include_related:
         d["allocations"] = [_alloc_to_dict(a) for a in allocations]
         opps = db.query(DistributionOpportunityDB).filter(DistributionOpportunityDB.goal_id == g.id).order_by(DistributionOpportunityDB.match_score.desc()).all()

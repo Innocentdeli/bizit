@@ -25,9 +25,12 @@ gemini = GeminiClient()
 CREATIVE_APPROVAL_SCORE_THRESHOLD = 75
 
 class MarketingProjectDB(Base):
+    """A campaign. It may belong to one of the merchant's goals (network_market_goals); a goal can
+    have several campaigns, and the campaigns' budgets together may not exceed the goal's budget."""
     __tablename__ = "marketing_os_projects"
     id = Column(String, primary_key=True, default=lambda: f"proj_{uuid.uuid4().hex[:12]}")
     user_id = Column(String, index=True, nullable=False)
+    goal_id = Column(String, index=True, nullable=True)
     title = Column(String, nullable=False)
     objective_type = Column(String, default="revenue")
     target_revenue = Column(Float, default=0.0)
@@ -173,6 +176,12 @@ def _ensure_schema_migrations():
     from sqlalchemy import inspect, text
     inspector = inspect(engine)
     try:
+        project_cols = {c["name"] for c in inspector.get_columns("marketing_os_projects")}
+        if "goal_id" not in project_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE marketing_os_projects ADD COLUMN goal_id VARCHAR"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_marketing_os_projects_goal_id ON marketing_os_projects (goal_id)"))
+
         gate_cols = {c["name"] for c in inspector.get_columns("marketing_os_approval_gates")}
         if "gig_id" not in gate_cols:
             with engine.begin() as conn:
@@ -284,6 +293,7 @@ class CreateProjectRequest(BaseModel):
     deadline: str
     strategy_plan: Dict[str, Any]
     team_roster: List[Dict[str, Any]]
+    goal_id: Optional[str] = None  # the merchant's goal this campaign belongs to
 
 class ResolveGateRequest(BaseModel):
     action: str
@@ -565,14 +575,89 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         "summary": summary_text
     }
 
+def _goal_for_campaign(db: Session, goal_id: str, user_id: str, budget: float, currency: str,
+                       exclude_project_id: Optional[str] = None):
+    """Checks a campaign may join this goal: same merchant, same currency, and the goal has budget
+    left for it. Returns the goal row (locked, so two campaigns can't take the same budget)."""
+    from routers.marketing_network import MarketGoalDB
+    goal = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).with_for_update().first()
+    if not goal or goal.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Goal not found")
+    if (goal.budget_currency or "NGN").upper() != (currency or "NGN").upper():
+        raise HTTPException(status_code=400, detail=f"This goal's budget is in {goal.budget_currency}. Use the same currency for its campaigns.")
+    q = db.query(MarketingProjectDB).filter(MarketingProjectDB.goal_id == goal_id, MarketingProjectDB.status != "cancelled")
+    if exclude_project_id:
+        q = q.filter(MarketingProjectDB.id != exclude_project_id)
+    committed = sum(p.budget_total or 0.0 for p in q.all())
+    left = round((goal.budget_total or 0.0) - committed, 2)
+    if (budget or 0.0) > left + 0.01:
+        raise HTTPException(
+            status_code=400,
+            detail=f"This campaign's budget ({goal.budget_currency} {budget:,.0f}) is more than this goal has left ({goal.budget_currency} {max(0.0, left):,.0f}).",
+        )
+    return goal
+
+
+def goal_campaigns(db: Session, goal_id: str) -> Dict[str, Any]:
+    """The campaigns under a goal, with totals. Used by the goal view in marketing_network."""
+    projects = db.query(MarketingProjectDB).filter(MarketingProjectDB.goal_id == goal_id).order_by(MarketingProjectDB.created_at.asc()).all()
+    live = [p for p in projects if p.status != "cancelled"]
+    return {
+        "campaigns": [
+            {
+                "id": p.id, "title": p.title, "status": p.status, "current_stage": p.current_stage,
+                "budget_total": p.budget_total, "budget_spent": p.budget_spent, "budget_currency": p.budget_currency,
+                "acquired_count": p.acquired_count, "target_count": p.target_count, "deadline": p.deadline,
+            }
+            for p in projects
+        ],
+        "campaign_totals": {
+            "count": len(live),
+            "budget_committed": round(sum(p.budget_total or 0.0 for p in live), 2),
+            "budget_spent": round(sum(p.budget_spent or 0.0 for p in live), 2),
+            "acquired": sum(p.acquired_count or 0 for p in live),
+        },
+    }
+
+
+def _goal_summary(db: Session, goal_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not goal_id:
+        return None
+    from routers.marketing_network import MarketGoalDB
+    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
+    return {"id": g.id, "title": g.title} if g else None
+
+
+class LinkProjectGoalRequest(BaseModel):
+    requester_user_id: str
+    goal_id: Optional[str] = None  # None removes the campaign from its goal
+
+
+@router.post("/project/{project_id}/goal", dependencies=[Depends(require_internal_caller)])
+async def link_project_goal(project_id: str, req: LinkProjectGoalRequest, db: Session = Depends(get_db)):
+    """Puts a campaign under one of the merchant's goals, or takes it out (goal_id = null)."""
+    project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == project_id).with_for_update().first()
+    if not project or project.user_id != req.requester_user_id:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if req.goal_id:
+        _goal_for_campaign(db, req.goal_id, project.user_id, project.budget_total or 0.0,
+                           project.budget_currency, exclude_project_id=project.id)
+    project.goal_id = req.goal_id or None
+    db.commit()
+    return {"ok": True, "project_id": project.id, "goal": _goal_summary(db, project.goal_id)}
+
+
 @router.post("/project/create", dependencies=[Depends(require_internal_caller)])
 async def create_marketing_project(req: CreateProjectRequest, db: Session = Depends(get_db)):
     _ensure_seed_talent(db)
     count = max(1, req.target_count)
     cac_ceiling = round(req.budget_total / count, 2)
 
+    if req.goal_id:
+        _goal_for_campaign(db, req.goal_id, req.user_id, req.budget_total, req.budget_currency)
     project = MarketingProjectDB(
         user_id=req.user_id,
+        goal_id=req.goal_id or None,
         title=req.title,
         objective_type=req.objective_type,
         target_revenue=req.target_revenue,
@@ -685,6 +770,7 @@ async def get_user_projects(user_id: str, db: Session = Depends(get_db)):
         pending_gates = [g for g in gates if g.status == "pending_merchant"]
         res.append({
             "id": p.id,
+            "goal": _goal_summary(db, p.goal_id),
             "title": p.title,
             "objective_type": p.objective_type,
             "target_revenue": p.target_revenue,
@@ -730,6 +816,7 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
 
     return {
         "id": project.id,
+        "goal": _goal_summary(db, project.goal_id),
         "title": project.title,
         "objective_type": project.objective_type,
         "target_revenue": project.target_revenue,
