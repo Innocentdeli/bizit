@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from auth.internal import require_internal_caller
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text
 from sqlalchemy.ext.declarative import declarative_base
@@ -16,7 +17,10 @@ from cognitive_kernel.differential_privacy import (
 from cognitive_kernel.local_llm_client import LocalLLMClient
 
 logger = logging.getLogger("federated_intelligence")
-router = APIRouter()
+# Server-to-server only: these routes trust user ids in the request and some make outbound probes
+# (SMTP/Ollama), so they must never be reachable from a browser or the internet. The MoniGrot web
+# server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts).
+router = APIRouter(dependencies=[Depends(require_internal_caller)])
 
 Base = declarative_base()
 

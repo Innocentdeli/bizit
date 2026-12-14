@@ -16,7 +16,10 @@ from organism import paystack
 from organism import meta_ads
 
 logger = logging.getLogger("marketing_os")
-router = APIRouter()
+# Server-to-server only: these routes trust user ids in the request and some make outbound probes
+# (SMTP/Ollama), so they must never be reachable from a browser or the internet. The MoniGrot web
+# server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts).
+router = APIRouter(dependencies=[Depends(require_internal_caller)])
 Base = declarative_base()
 gemini = GeminiClient(model_name="gemini-2.5-flash")
 CREATIVE_APPROVAL_SCORE_THRESHOLD = 75

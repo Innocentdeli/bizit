@@ -16,7 +16,11 @@ from organism import paystack
 from cognitive_kernel.gemini_client import GeminiClient
 
 logger = logging.getLogger("marketing_network")
-router = APIRouter()
+# Every network route is server-to-server only. Many trust user ids in the request (user_id,
+# requester_user_id), so they must never be reachable from a browser or the internet; the MoniGrot
+# web server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts) after checking the
+# signed-in user.
+router = APIRouter(dependencies=[Depends(require_internal_caller)])
 gemini = GeminiClient(model_name="gemini-2.5-flash")
 
 Base = declarative_base()

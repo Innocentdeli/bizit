@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from auth.internal import require_internal_caller
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text, func
@@ -12,7 +13,10 @@ import uuid, json, hashlib, csv, io, socket, time, logging
 from database.models import User, Lead, Activity
 
 logger = logging.getLogger("data_sovereignty")
-router = APIRouter()
+# Server-to-server only: these routes trust user ids in the request and some make outbound probes
+# (SMTP/Ollama), so they must never be reachable from a browser or the internet. The MoniGrot web
+# server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts).
+router = APIRouter(dependencies=[Depends(require_internal_caller)])
 
 Base = declarative_base()
 
