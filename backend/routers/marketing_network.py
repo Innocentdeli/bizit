@@ -1108,7 +1108,9 @@ def create_syndicate(req: SyndicateCreate, db: Session = Depends(get_db)):
         tagline=req.tagline.strip() if req.tagline else None,
         leader_user_id=req.leader_user_id,
         category=req.category,
-        vault_balance=max(0.0, req.initial_vault_deposit),
+        # Nothing pays into a syndicate vault yet, so it always starts empty
+        # (it used to take a typed-in "deposit" with no payment behind it).
+        vault_balance=0.0,
         collateral_staked=0.0,
         status="active",
     )
@@ -1202,6 +1204,9 @@ def claim_syndicate_bounty(syndicate_id: str, req: SyndicateClaimBountyRequest, 
         raise HTTPException(status_code=404, detail="Syndicate not found")
     if syndicate.leader_user_id != req.requester_user_id:
         raise HTTPException(status_code=403, detail="Only the syndicate leader can claim bounties for the syndicate.")
+    # Sales through a syndicate code would pay into a shared wallet nobody can withdraw
+    # from until syndicate payouts exist, so team claims stay off until then.
+    raise HTTPException(status_code=503, detail="Team claims aren't available yet.")
 
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == req.bounty_id).first()
     if not bounty:

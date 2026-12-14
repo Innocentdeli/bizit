@@ -50,8 +50,27 @@ class MarketingProjectDB(Base):
     acquired_count = Column(Integer, default=0)    # measured: see measure_project()
     results_json = Column(Text, nullable=True)     # measured breakdown by source
     results_updated_at = Column(DateTime, nullable=True)
+    destination_url = Column(String, nullable=True)  # where customers go (shop or WhatsApp link): used for ads and bounties
+    learning_json = Column(Text, nullable=True)      # what the learning loop found (organism/campaign_learning.py)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class PlanStepDB(Base):
+    """One step of a campaign's plan, carried out by organism/campaign_runner.py.
+    status: pending | waiting | running | done | skipped. note is shown to the merchant."""
+    __tablename__ = "marketing_os_plan_steps"
+    id = Column(String, primary_key=True, default=lambda: f"step_{uuid.uuid4().hex[:10]}")
+    project_id = Column(String, index=True, nullable=False)
+    position = Column(Integer, nullable=False)
+    kind = Column(String, nullable=False)     # fund_bounty | hire_creators | review_work | launch_ads | optimize
+    title = Column(String, nullable=False)
+    status = Column(String, default="pending")
+    waiting_on = Column(String, nullable=True)  # merchant | creators
+    note = Column(Text, nullable=True)
+    last_error = Column(Text, nullable=True)    # internal only, never shown
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
 
 class WorkforceTalentDB(Base):
     __tablename__ = "marketing_os_talent"
@@ -220,7 +239,8 @@ def _ensure_schema_migrations():
                 conn.execute(text("ALTER TABLE marketing_os_projects ADD COLUMN goal_id VARCHAR"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_marketing_os_projects_goal_id ON marketing_os_projects (goal_id)"))
 
-        for col, col_t in [("results_json", "TEXT"), ("results_updated_at", "TIMESTAMP")]:
+        for col, col_t in [("results_json", "TEXT"), ("results_updated_at", "TIMESTAMP"),
+                           ("destination_url", "VARCHAR"), ("learning_json", "TEXT")]:
             if col not in project_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_projects ADD COLUMN {col} {col_t}"))
@@ -350,6 +370,7 @@ class CreateProjectRequest(BaseModel):
     strategy_plan: Dict[str, Any]
     team_roster: List[Dict[str, Any]]
     goal_id: Optional[str] = None  # the merchant's goal this campaign belongs to
+    destination_url: Optional[str] = None  # where customers should go (shop or WhatsApp link)
 
 class ResolveGateRequest(BaseModel):
     action: str
@@ -520,18 +541,6 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
     ]
 
     if req.objective_type == "software_testing":
-        execution_steps = [
-            {"step": 1, "phase": "ANALYZE", "title": "Staging & TestFlight Build Inspection", "desc": "Audit build stability, SDK crash handlers, and staging endpoint accessibility."},
-            {"step": 2, "phase": "CREATE", "title": "Author Bug Reproduction & Severity Matrix", "desc": "Establish standardized templates for P0-P3 bug triage and device spec logs."},
-            {"step": 3, "phase": "CREATE", "title": "Produce Screen Recording & Walkthrough Protocol", "desc": "Define mandatory Loom video capture standards for verifiable bug reproduction."},
-            {"step": 4, "phase": "RESOURCE", "title": "Deploy Beta Tester Bounties in Network", "desc": "Open per-verified-tester escrow bounty in the MoniGrot Marketing Network."},
-            {"step": 5, "phase": "RESOURCE", "title": "Onboard 50 Verified Android & iOS Testers", "desc": "Release private TestFlight/APK invitations with unique attribution tracking."},
-            {"step": 6, "phase": "APPROVE", "title": "Approval Gate: First 25 Smoke & Regression Audits", "desc": "Authorize milestone payout upon Sovereign AI verification of test reports."},
-            {"step": 7, "phase": "EXECUTE", "title": "Cross-Platform Edge Case & Stress Testing", "desc": "Execute network throttling, low-memory, and carrier-specific edge tests."},
-            {"step": 8, "phase": "MEASURE", "title": "Bug Triage & Defect Classification Matrix", "desc": "Synthesize verified defects into Linear/Jira ready tickets with device logs."},
-            {"step": 9, "phase": "OPTIMIZE", "title": "Developer Handover & Release Candidate Sign-off", "desc": "Conduct final verification on patched builds and verify zero P0 blockers."},
-            {"step": 10, "phase": "OPTIMIZE", "title": "Escrow Settlement & Tester Payouts", "desc": "Release instant 100% bank payouts to verified testers via Paystack Transfers."},
-        ]
         roles_needed = [
             ("QA Automation & Beta Tester", 2, 52000.0, "Smoke & Regression Test Suite with Loom Evidence"),
             ("Direct Response Copywriter", 1, 18000.0, "Beta User Onboarding Guides & Bug Report Prompts"),
@@ -540,18 +549,6 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
             ("Affiliate & Distributor Coordinator", 1, 17000.0, "Beta Tester Pool Moderation & Verification"),
         ]
     elif req.objective_type == "video_views":
-        execution_steps = [
-            {"step": 1, "phase": "ANALYZE", "title": "Long-Form Content & Viral Hook Mining", "desc": "Audit long-form podcasts, webinars, and demos to identify high-retention clips."},
-            {"step": 2, "phase": "CREATE", "title": "Script 15 High-Retention 3-Second Hooks", "desc": "Author scroll-stopping opening lines and pattern-interrupt copy angles."},
-            {"step": 3, "phase": "CREATE", "title": "Produce 10 Kinetic 9:16 Vertical Video Cuts", "desc": "Cut and grade clips with dynamic captions, sound effects, and safe framing."},
-            {"step": 4, "phase": "RESOURCE", "title": "Open CPM Video Clipping Bounties", "desc": "Open per-1k-views escrow bounties in the MoniGrot Marketing Network."},
-            {"step": 5, "phase": "RESOURCE", "title": "Deploy Assets to Creator Clipper Army", "desc": "Dispatch raw cuts and audio stems to 25 verified video distributors."},
-            {"step": 6, "phase": "APPROVE", "title": "Approval Gate: Sovereign AI Audio & 9:16 Aspect Ratio Audit", "desc": "Verify audio loudness, hook retention score, and platform policy safety."},
-            {"step": 7, "phase": "EXECUTE", "title": "Multi-Platform Staggered Publishing Wave", "desc": "Coordinate synchronized release across TikTok, Instagram Reels, and YouTube Shorts."},
-            {"step": 8, "phase": "MEASURE", "title": "Algorithmic Watch-Time & Hook Pacing Review", "desc": "Track 3-second retention, average view duration, and viral share velocity."},
-            {"step": 9, "phase": "OPTIMIZE", "title": "Boost Top 10% Viral Outliers with Ad Spend", "desc": "Amplify top-performing organic clips with targeted media budget."},
-            {"step": 10, "phase": "OPTIMIZE", "title": "Escrow View Settlement & Creator Payouts", "desc": "Verify view milestones via analytics links and release Paystack transfers."},
-        ]
         roles_needed = [
             ("Viral Video Clipper & Hook Specialist", 2, 56000.0, "15 High-Retention 9:16 Vertical Video Cuts"),
             ("Video Producer", 1, 35000.0, "Raw Footage Curation & Audio Master"),
@@ -560,18 +557,6 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
             ("Social Media Growth Specialist", 1, 16000.0, "Multi-Platform Distribution & Trend Sync"),
         ]
     else:
-        execution_steps = [
-            {"step": 1, "phase": "ANALYZE", "title": "Storefront & Conversion Funnel Audit", "desc": "Audit landing page, checkout friction, and speed."},
-            {"step": 2, "phase": "CREATE", "title": "Contract 2 Brand Designers for Creatives", "desc": "Dispatch design brief for 6 core carousel assets matching Brand DNA."},
-            {"step": 3, "phase": "CREATE", "title": "Commission 12 Short-form Video Reels", "desc": "Contract verified fashion video producer for TikTok/IG creator reels."},
-            {"step": 4, "phase": "RESOURCE", "title": "Assemble WhatsApp Customer Reactivation Blast", "desc": "Queue hyper-personalized offer to existing customer base."},
-            {"step": 5, "phase": "RESOURCE", "title": "Recruit & Seed 25 Commission Distributors", "desc": "Open performance bounty in the MoniGrot Marketing Network with guaranteed escrow."},
-            {"step": 6, "phase": "APPROVE", "title": "Approval Gate: Meta & Google Ad Deployment", "desc": "Authorize initial media ad spend with 1-click verification."},
-            {"step": 7, "phase": "EXECUTE", "title": "Deploy Micro-Influencer Gigs with Tracked Handles", "desc": "Release tracking codes to 5 matched lifestyle creators."},
-            {"step": 8, "phase": "EXECUTE", "title": "Mobilize Field Ambassador Sampling / Flyering", "desc": "Contract 5 physical student brand ambassadors for localized on-ground outreach."},
-            {"step": 9, "phase": "MEASURE", "title": "Organism Cycle 10: 48-Hour Live CAC Pacing Audit", "desc": "Evaluate channel CACs against ceiling; flag underperforming ads."},
-            {"step": 10, "phase": "OPTIMIZE", "title": "Dynamic Capital Reallocation to Top Converters", "desc": "Auto-shift capital toward highest converting distributor and ad hooks."},
-        ]
         roles_needed = [
             ("Brand Designer", 2, 40000.0, "6 Visual Carousel Creatives"),
             ("Video Producer", 1, 35000.0, "12 Short-form Video Reels"),
@@ -594,6 +579,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
 
     talent_budget = sum(t["est_cost"] for t in team_roster)
     media_budget = req.budget_total - talent_budget
+    execution_steps = _plan_preview_steps(req, channel_mix, team_roster)
 
     if req.objective_type == "software_testing":
         summary_text = (
@@ -630,6 +616,26 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         "team_roster": team_roster,
         "summary": summary_text
     }
+
+def _plan_preview_steps(req: "SynthesizeStrategyRequest", channel_mix: List[Dict[str, Any]],
+                        team_roster: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The steps the campaign runner will really carry out (organism/campaign_runner.py)."""
+    cur = req.budget_currency
+    ads = round(sum(ch["budget"] for ch in channel_mix if ch["channel"] in ("meta_ads", "google_ads", "tiktok_ads")))
+    jobs = sum(int(t.get("count_needed") or 1) for t in team_roster)
+    steps = [("RESOURCE", "Add money for creator sales",
+              "Creators promote your product with their own link. They're paid for sales you approve, from money you add.")]
+    if team_roster:
+        steps += [("RESOURCE", f"Get creators for {jobs} jobs",
+                   "Jobs are posted for creators to take: " + ", ".join(t["role"] for t in team_roster) + "."),
+                  ("CREATE", "Review the creators' work", "You approve each piece of work before the creator is paid.")]
+    if ads > 0:
+        steps.append(("EXECUTE", "Run ads",
+                      f"Grot prepares an ad (up to {cur} {ads:,.0f}) once your ad account is connected. It only runs after you approve it."))
+    steps.append(("OPTIMIZE", "Check results and adjust",
+                  "Grot compares what each source costs per customer and suggests stopping what doesn't work and doing more of what does."))
+    return [{"step": i, "phase": ph, "title": t, "desc": d} for i, (ph, t, d) in enumerate(steps, start=1)]
+
 
 def _goal_for_campaign(db: Session, goal_id: str, user_id: str, budget: float, currency: str,
                        exclude_project_id: Optional[str] = None):
@@ -792,6 +798,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         strategy_plan=json.dumps(req.strategy_plan),
         team_roster=json.dumps(req.team_roster),
         cac_ceiling=cac_ceiling,
+        destination_url=_clean_destination(req.destination_url),
     )
     db.add(project)
     db.flush()
@@ -811,31 +818,8 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         )
         db.add(gig)
 
-    autonomy = db.query(AutonomySettingsDB).filter(AutonomySettingsDB.user_id == req.user_id).first()
-    auto_level = autonomy.autonomy_level if autonomy else 80
-    threshold = autonomy.approval_threshold_amount if autonomy else 100000.0
-
-    media_spend = round(req.budget_total * 0.34)
-    gate1_status = "auto_approved" if (media_spend <= threshold and auto_level >= 90) else "pending_merchant"
-    gate1 = ApprovalGateDB(
-        project_id=project.id, user_id=req.user_id,
-        title=f"Deploy {req.budget_currency} {media_spend:,.0f} Meta & Google Ad Campaigns",
-        action_type="spend_budget",
-        description="Authorize Grot to launch targeted advertising campaigns across Instagram, Facebook, and Google Search.",
-        cost_amount=float(media_spend), risk_level="high", status=gate1_status,
-    )
-    db.add(gate1)
-
-    talent_spend = sum(t.get("est_cost", 0) for t in req.team_roster)
-    gate2_status = "auto_approved" if (talent_spend <= threshold and auto_level >= 80) else "pending_merchant"
-    gate2 = ApprovalGateDB(
-        project_id=project.id, user_id=req.user_id,
-        title=f"Authorize {req.budget_currency} {talent_spend:,.0f} Specialist Team Escrow",
-        action_type="approve_gig_payout",
-        description=f"Lock escrow for {len(req.team_roster)} specialized contractors (Designers, Video Producers, Copywriters).",
-        cost_amount=float(talent_spend), risk_level="medium", status=gate2_status,
-    )
-    db.add(gate2)
+    # Spending is approved step by step (ad launches, gig payouts), so no blanket
+    # "spend" approvals are created here any more; organism/campaign_runner.py carries out the plan.
 
     # Auto-spawn linked Campaign Bounty into the Bounty Network
     try:
@@ -844,8 +828,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         payout_type = "per_tester" if req.objective_type == "software_testing" else "per_1k_views" if req.objective_type == "video_views" else "per_sale"
         payout_amt = cac_ceiling if payout_type in ["per_tester", "per_1k_views"] else round(cac_ceiling * 0.7, 2)
 
-        frontend_base = os.getenv("FRONTEND_URL", "https://monigrot.com").rstrip("/")
-        dest_url = "https://testflight.apple.com" if req.objective_type == "software_testing" else f"{frontend_base}/clips" if req.objective_type == "video_views" else f"{frontend_base}/store"
+        dest_url = project.destination_url or ""
 
         bounty = CampaignBountyDB(
             user_id=req.user_id,
@@ -855,7 +838,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
             payout_type=payout_type,
             payout_amount=float(max(1000.0, payout_amt)),
             is_percentage=False,
-            product_price=0.0 if payout_type != "per_sale" else 35000.0,
+            product_price=0.0,
             # Escrow only comes from verified payments via /network/escrow/deposit;
             # the bounty goes live when the merchant funds it.
             escrow_total=0.0,
@@ -869,6 +852,9 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
     except Exception as e:
         logger.warning(f"[marketing_os] Auto-spawn bounty note: {e}")
 
+    db.flush()
+    from organism.campaign_runner import ensure_plan
+    ensure_plan(db, project)
     db.commit()
     db.refresh(project)
 
@@ -938,6 +924,9 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
         roster = []
 
     results = measure_project(db, project)
+    from organism.campaign_learning import learning_dict
+    from organism.campaign_runner import ensure_plan, plan_step_dict
+    steps = ensure_plan(db, project)
     db.commit()
     progress_pct = _progress_pct(project, results)
 
@@ -945,6 +934,9 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
         "id": project.id,
         "goal": _goal_summary(db, project.goal_id),
         "results": results,
+        "plan_steps": [plan_step_dict(st) for st in steps],
+        "learning": learning_dict(project),
+        "destination_url": project.destination_url,
         "title": project.title,
         "objective_type": project.objective_type,
         "target_revenue": project.target_revenue,
@@ -1055,6 +1047,38 @@ async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Sessi
         "status": "success", "gate_id": gate.id, "new_status": gate.status,
         "action_type": gate.action_type, "project_id": gate.project_id,
     }
+
+def _clean_destination(url: Optional[str]) -> Optional[str]:
+    url = (url or "").strip()
+    if not url:
+        return None
+    if not re.match(r"^https?://[^\s/$.?#].[^\s]*$", url, re.I) or len(url) > 500:
+        raise HTTPException(status_code=400, detail="Enter a full link, starting with https://")
+    return url
+
+
+class DestinationRequest(BaseModel):
+    requester_user_id: str
+    destination_url: str
+
+
+@router.post("/project/{project_id}/destination", dependencies=[Depends(require_internal_caller)])
+async def set_project_destination(project_id: str, req: DestinationRequest, db: Session = Depends(get_db)):
+    """Where customers should go (shop or WhatsApp link). Used for ads and the creator bounty."""
+    project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == project_id).first()
+    if not project or project.user_id != req.requester_user_id:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    url = _clean_destination(req.destination_url)
+    if not url:
+        raise HTTPException(status_code=400, detail="Enter a full link, starting with https://")
+    project.destination_url = url
+    from routers.marketing_network import CampaignBountyDB
+    for b in db.query(CampaignBountyDB).filter(CampaignBountyDB.project_id == project.id).all():
+        if not b.destination_url or b.status == "awaiting_funding":
+            b.destination_url = url
+    db.commit()
+    return {"ok": True, "destination_url": url}
+
 
 # ─── Ad launches: one approval per launch ────────────────────────────────────
 # Nothing is created on a merchant's ad account without an approved ad_launch
@@ -2085,8 +2109,8 @@ async def review_gig_deliverable(gig_id: str, req: ReviewGigRequest, db: Session
 # ?? Autonomy Settings Update ??????????????????????????????????????????????????
 
 class UpdateAutonomyRequest(BaseModel):
-    autonomy_level: int = 80
-    approval_threshold_amount: float = 100000.0
+    autonomy_level: int = Field(80, ge=0, le=100)
+    approval_threshold_amount: float = Field(100000.0, ge=0, le=1_000_000_000)
     require_creative_approval: bool = True
     require_ad_spend_approval: bool = True
     require_copy_approval: bool = False

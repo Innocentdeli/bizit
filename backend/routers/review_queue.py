@@ -200,10 +200,10 @@ def _admin_emails() -> List[str]:
 
 def _user_email(db: Session, user_id: str) -> Optional[str]:
     try:
-        row = db.execute(text('SELECT email FROM "User" WHERE id = :id'), {"id": user_id}).first()
+        with db.begin_nested():
+            row = db.execute(text('SELECT email FROM "User" WHERE id = :id'), {"id": user_id}).first()
         return row[0] if row else None
     except Exception:
-        db.rollback()
         return None
 
 

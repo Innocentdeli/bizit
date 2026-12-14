@@ -881,6 +881,86 @@ async def throttle_campaign_budget(req: ThrottleRequest, db: Session = Depends(g
     return result
 
 
+class PauseAdRequest(BaseModel):
+    user_id: str
+    project_id: str
+    gate_id: str                            # the approved ad_pause approval
+    access_token: str
+    ad_account_id: Optional[str] = None     # Meta
+    customer_id: Optional[str] = None       # Google
+    advertiser_id: Optional[str] = None     # TikTok
+
+
+@router.post("/pause")
+async def pause_ad(req: PauseAdRequest, db: Session = Depends(get_db)):
+    """
+    Stops an ad on the merchant's ad account after they approved Grot's suggestion
+    (an ad_pause approval from the learning loop). Stopping only saves money; the
+    approval makes sure it happens because the merchant agreed.
+    """
+    from routers.marketing_os import AdDeploymentDB, ApprovalGateDB, _gate_details
+
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == req.gate_id).with_for_update().first()
+    if not gate or gate.user_id != req.user_id or gate.project_id != req.project_id or gate.action_type != "ad_pause":
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if gate.status != "approved":
+        raise HTTPException(status_code=403, detail="Approve this first.")
+    if gate.consumed_at is not None:
+        return {"status": "ok", "already": True}
+    details = _gate_details(gate) or {}
+    dep = db.query(AdDeploymentDB).filter(
+        AdDeploymentDB.id == details.get("deployment_id"),
+        AdDeploymentDB.user_id == req.user_id,
+        AdDeploymentDB.project_id == req.project_id,
+    ).with_for_update().first()
+    if not dep:
+        raise HTTPException(status_code=404, detail="Ad not found")
+
+    campaign_id = dep.platform_campaign_id or ""
+    sandbox = req.access_token.startswith("sandbox_") or campaign_id.startswith(("meta_cmp_", "goog_cmp_", "tt_cmp_"))
+    if not sandbox:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                if dep.platform == "meta":
+                    r = await client.post(f"https://graph.facebook.com/v19.0/{campaign_id}",
+                                          data={"status": "PAUSED", "access_token": req.access_token})
+                    if r.status_code != 200:
+                        raise RuntimeError(f"meta pause {r.status_code}")
+                elif dep.platform == "google":
+                    developer_token = os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN", "").strip()
+                    if not developer_token or not req.customer_id:
+                        raise RuntimeError("google developer token or customer id missing")
+                    r = await client.post(
+                        f"https://googleads.googleapis.com/v15/customers/{req.customer_id}/campaigns:mutate",
+                        json={"operations": [{
+                            "update": {"resource_name": f"customers/{req.customer_id}/campaigns/{campaign_id}", "status": "PAUSED"},
+                            "update_mask": "status",
+                        }]},
+                        headers={"Authorization": f"Bearer {req.access_token}", "Content-Type": "application/json",
+                                 "developer-token": developer_token},
+                    )
+                    if r.status_code != 200:
+                        raise RuntimeError(f"google pause {r.status_code}")
+                elif dep.platform == "tiktok":
+                    r = await client.post(
+                        "https://business-api.tiktok.com/open_api/v1.3/campaign/status/update/",
+                        json={"advertiser_id": req.advertiser_id, "campaign_ids": [campaign_id], "operation_status": "DISABLE"},
+                        headers={"Access-Token": req.access_token, "Content-Type": "application/json"},
+                    )
+                    if r.status_code != 200 or r.json().get("code") != 0:
+                        raise RuntimeError("tiktok pause rejected")
+                else:
+                    raise RuntimeError(f"unknown platform {dep.platform}")
+        except Exception as e:
+            logger.error(f"[ads] pause failed: {e}")
+            raise HTTPException(status_code=502, detail="Couldn't stop the ad. Please try again, or stop it in your ad account.")
+
+    dep.status = "stopped"
+    gate.consumed_at = datetime.utcnow()
+    db.commit()
+    return {"status": "ok", "deployment_id": dep.id}
+
+
 @router.post("/optimize/run")
 async def run_autonomous_optimizer(background_tasks: BackgroundTasks):
     """
