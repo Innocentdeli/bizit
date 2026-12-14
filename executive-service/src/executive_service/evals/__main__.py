@@ -112,7 +112,7 @@ async def main_async(args: argparse.Namespace) -> int:
         print(f"Refusing to run evals against non-disposable database {db_name!r}.", file=sys.stderr)
         return 2
     if not settings.ai_configured:
-        print("No AI provider configured (set OPENAI_API_KEY, or EXECUTIVE_AI_MOCK=1 with --smoke).", file=sys.stderr)
+        print("No AI provider configured (set GEMINI_API_KEY, or EXECUTIVE_AI_MOCK=1 with --smoke).", file=sys.stderr)
         return 2
     selected = [s for s in SCENARIOS if not args.scenario or s.slug in args.scenario]
     if not selected:
@@ -176,7 +176,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--concurrency", type=int, default=2)
     p.add_argument("--min-pass-rate", type=float, default=0.85)
     p.add_argument("--judge", action="store_true", help="Add an LLM-as-judge rubric score (pass needs avg ≥ 3.5).")
-    p.add_argument("--judge-model", default="gpt-4o")
+    p.add_argument("--judge-model", default="gemini-3.5-flash")
     p.add_argument(
         "--smoke", action="store_true", help="Structural checks only — validates the harness with a mock LLM."
     )

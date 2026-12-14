@@ -1,18 +1,12 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { PrismaService } from '../prisma.service';
-import OpenAI from 'openai';
+import { aiTextConfigured, completeText } from '../common/ai';
 
 @Processor('workflows')
 export class WorkflowProcessor extends WorkerHost {
-  private openai: OpenAI | null = null;
-
   constructor(private prisma: PrismaService) {
     super();
-    // Defer OpenAI init — only create client if key is set
-    if (process.env.OPENAI_API_KEY) {
-      this.openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    }
   }
 
   async process(job: Job<any>): Promise<any> {
@@ -147,17 +141,15 @@ export class WorkflowProcessor extends WorkerHost {
     const prompt = data.prompt || 'Write a short marketing message.';
     await addLog(`  🤖 Writing a message...`);
 
-    if (!this.openai) {
+    if (!aiTextConfigured()) {
       await addLog(`  ⚠ Skipped: message writing isn't available right now.`);
       return;
     }
 
-    const completion = await this.openai.chat.completions.create({
-      model: 'gpt-4o-mini',
+    const result = (await completeText({
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 200,
-    });
-    const result = completion.choices[0]?.message?.content || '(no response)';
+    })) || '(no response)';
     await addLog(`  ✓ Written: "${result.slice(0, 80)}..."`);
   }
 

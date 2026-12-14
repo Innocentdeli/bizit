@@ -36,7 +36,7 @@ System cron ──Bearer CRON_SECRET──▶ POST /internal/cron/tick
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-cp .env.example .env                               # fill in DATABASE_URL, secrets, OPENAI_API_KEY
+cp .env.example .env                               # fill in DATABASE_URL, secrets, GEMINI_API_KEY
 uvicorn executive_service.main:app --reload --port 8010
 ```
 
@@ -101,7 +101,7 @@ There are 16 realistic business scenarios in `src/executive_service/evals/scenar
 
 ```bash
 # Real model, disposable DB (name must contain "test"/"eval"):
-DATABASE_URL=postgresql://…/exec_eval_test OPENAI_API_KEY=… python -m executive_service.evals --judge --repeat 3
+DATABASE_URL=postgresql://…/exec_eval_test GEMINI_API_KEY=… python -m executive_service.evals --judge --repeat 3
 # Harness self-test (no model needed):
 EXECUTIVE_AI_MOCK=1 python -m executive_service.evals --smoke
 ```

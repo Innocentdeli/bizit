@@ -26,6 +26,8 @@ FORBIDDEN = [
     "executive service",
     "executive_service",
     "OPENAI_API_KEY",
+    "gemini",
+    "GEMINI_API_KEY",
     "EXECUTIVE_SERVICE_SECRET",
     "TOKEN_ENCRYPTION_KEY",
     "quota",

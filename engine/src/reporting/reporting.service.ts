@@ -1,18 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import OpenAI from 'openai';
+import { completeText } from '../common/ai';
 
 @Injectable()
 export class ReportingService {
   private readonly logger = new Logger(ReportingService.name);
-  private openai: OpenAI;
-
-  constructor(private prisma: PrismaService) {
-    this.openai = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY || 'sk-mock-key-for-dev',
-    });
-  }
+  constructor(private prisma: PrismaService) {}
 
   async getClients() {
     return this.prisma.client.findMany({ orderBy: { createdAt: 'desc' } });
@@ -92,8 +86,7 @@ export class ReportingService {
     // 2. Generate AI Insights
     let aiInsights;
     try {
-      const response = await this.openai.chat.completions.create({
-        model: 'gpt-4o',
+      const content = await completeText({
         messages: [
           {
             role: 'system',
@@ -106,7 +99,7 @@ export class ReportingService {
         ],
         response_format: { type: "json_object" }
       });
-      aiInsights = JSON.parse(response.choices[0].message.content || '{}');
+      aiInsights = JSON.parse(content || '{}');
     } catch (e) {
       this.logger.warn(`Failed to generate AI insights: ${e.message}. Using fallback data.`);
       aiInsights = {

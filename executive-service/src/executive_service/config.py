@@ -30,11 +30,16 @@ class Settings(BaseSettings):
     cron_secret: SecretStr | None = Field(None, alias="CRON_SECRET")
     platform_admin_emails: str = Field("", alias="PLATFORM_ADMIN_EMAILS")
 
-    # LLM
-    openai_api_key: SecretStr | None = Field(None, alias="OPENAI_API_KEY")
-    agent_model: str = Field("gpt-4o-mini", alias="EXECUTIVE_AGENT_MODEL")
+    # LLM: Google Gemini through its OpenAI-compatible endpoint (same models as Pulse).
+    gemini_api_key: SecretStr | None = Field(None, alias="GEMINI_API_KEY")
+    llm_base_url: str = Field(
+        "https://generativelanguage.googleapis.com/v1beta/openai/", alias="EXECUTIVE_LLM_BASE_URL"
+    )
+    agent_model: str = Field("gemini-3.5-flash-lite", alias="EXECUTIVE_AGENT_MODEL")
     # The chair's synthesis is the highest-leverage call: default to the stronger model.
-    chair_model: str = Field("gpt-4o", alias="EXECUTIVE_CHAIR_MODEL")
+    chair_model: str = Field("gemini-3.5-flash", alias="EXECUTIVE_CHAIR_MODEL")
+    # Tried in order when a model is retired, busy or down.
+    fallback_models: str = Field("gemini-3.5-flash-lite,gemini-3.1-flash-lite", alias="EXECUTIVE_FALLBACK_MODELS")
     call_timeout_s: float = Field(60.0, alias="EXECUTIVE_CALL_TIMEOUT_S")
     max_retries: int = Field(2, alias="EXECUTIVE_MAX_RETRIES")
     max_tool_steps: int = Field(4, alias="EXECUTIVE_MAX_TOOL_STEPS")
@@ -96,7 +101,12 @@ class Settings(BaseSettings):
 
     @property
     def ai_configured(self) -> bool:
-        return self.mock_enabled or self.openai_api_key is not None
+        return self.mock_enabled or self.gemini_api_key is not None
+
+    def models_for(self, model: str) -> list[str]:
+        """The requested model first, then the fallbacks, without repeats."""
+        chain = [model, *(m.strip() for m in self.fallback_models.split(","))]
+        return list(dict.fromkeys(m for m in chain if m))
 
     @property
     def service_secrets(self) -> list[str]:

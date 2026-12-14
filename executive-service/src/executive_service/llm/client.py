@@ -101,6 +101,8 @@ def classify_error(exc: BaseException) -> AIError:
             "ai_quota",
             "The AI provider account has run out of credits. An administrator must top up the provider billing.",
         )
+    if isinstance(exc, openai.NotFoundError):
+        return AIError("ai_model_unavailable", "The AI model is not available.")
     if isinstance(exc, openai.AuthenticationError | openai.PermissionDeniedError):
         return AIError("ai_auth", "The AI provider rejected the API key.")
     if isinstance(exc, openai.RateLimitError):
@@ -150,15 +152,24 @@ def build_messages(system: str, prompt: str, context: str | None) -> list[dict[s
     return messages
 
 
-class OpenAILLM:
+# Errors where another model may still answer (retired, busy, down, slow).
+# Gemini quotas are per model, so running out on one is also a reason to try the next.
+FALLBACK_CODES = frozenset({"ai_model_unavailable", "ai_rate_limited", "ai_quota", "ai_provider_error", "ai_timeout"})
+
+
+class ChatLLM:
+    """OpenAI-compatible chat completions; in production this is Gemini's endpoint."""
+
     def __init__(self, settings: Settings) -> None:
-        if settings.openai_api_key is None:
+        if settings.gemini_api_key is None:
             raise AIUnavailableError()
         self._client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
+            api_key=settings.gemini_api_key.get_secret_value(),
+            base_url=settings.llm_base_url,
             timeout=settings.call_timeout_s,
             max_retries=settings.max_retries,
         )
+        self._settings = settings
         self._max_tool_steps = settings.max_tool_steps
         self._gate = ConcurrencyGate(settings.max_concurrent_llm_calls, settings.llm_queue_timeout_s)
 
@@ -175,6 +186,36 @@ class OpenAILLM:
         scope: Scope | None = None,
         on_tool: OnTool | None = None,
         max_tool_steps: int | None = None,
+    ) -> LLMResult[T]:
+        models = self._settings.models_for(model)
+        for i, candidate in enumerate(models):
+            try:
+                return await self._structured_once(
+                    model=candidate, system=system, prompt=prompt, schema=schema, context=context,
+                    temperature=temperature, tools=tools, scope=scope, on_tool=on_tool, max_tool_steps=max_tool_steps,
+                )
+            except AIError as err:
+                if err.code not in FALLBACK_CODES or i == len(models) - 1:
+                    raise
+                log.warning(
+                    "model fallback",
+                    extra={"evt": "executive.llm_model_fallback", "from_model": candidate, "code": err.code},
+                )
+        raise AIError("ai_error", "The AI call failed.")  # unreachable: models is never empty
+
+    async def _structured_once(
+        self,
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: type[T],
+        context: str | None,
+        temperature: float | None,
+        tools: Sequence[ToolName],
+        scope: Scope | None,
+        on_tool: OnTool | None,
+        max_tool_steps: int | None,
     ) -> LLMResult[T]:
         started = time.monotonic()
         usage = {"in": 0, "cached": 0, "out": 0, "tools": 0}
@@ -265,6 +306,12 @@ class OpenAILLM:
                                 "id": c.id,
                                 "type": "function",
                                 "function": {"name": c.function.name, "arguments": c.function.arguments},
+                                # Gemini 3 needs its thought signature sent back with each tool call.
+                                **(
+                                    {"extra_content": c.model_extra["extra_content"]}
+                                    if (c.model_extra or {}).get("extra_content")
+                                    else {}
+                                ),
                             }
                             for c in calls
                         ],
@@ -349,7 +396,7 @@ def get_llm(settings: Settings) -> LLM:
 
             _llm = MeteredLLM(MockLLM())
         else:
-            _llm = MeteredLLM(OpenAILLM(settings))
+            _llm = MeteredLLM(ChatLLM(settings))
     return _llm
 
 

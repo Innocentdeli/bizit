@@ -1,17 +1,13 @@
 import { Injectable, Logger, InternalServerErrorException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import OpenAI from 'openai';
+import { aiTextConfigured, completeText } from '../common/ai';
 
 @Injectable()
 export class GrowthService {
   private readonly logger = new Logger(GrowthService.name);
-  private openai: OpenAI | null = null;
-
   constructor(private prisma: PrismaService) {
-    if (process.env.OPENAI_API_KEY) {
-      this.openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    } else {
-      this.logger.warn('OPENAI_API_KEY is not set. Growth Service will run in mock mode.');
+    if (!aiTextConfigured()) {
+      this.logger.warn('GEMINI_API_KEY is not set. Growth Service will run in mock mode.');
     }
   }
 
@@ -40,7 +36,7 @@ export class GrowthService {
   ) {
     let aiResponse;
 
-    if (!this.openai) {
+    if (!aiTextConfigured()) {
       // Mock mode fallback
       aiResponse = {
         actionPlan: [
@@ -82,16 +78,13 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "acquisitionChannels": [ { "channel": "string", "priority": number, "strategy": "string" } ]
 }`;
 
-        const response = await this.openai.chat.completions.create({
-          model: 'gpt-4o',
+        const content = await completeText({
           messages: [{ role: 'user', content: prompt }],
           response_format: { type: 'json_object' },
         });
-
-        const content = response.choices[0].message.content;
         aiResponse = JSON.parse(content || '{}');
       } catch (error) {
-        this.logger.error('Failed to generate growth strategy with OpenAI', error);
+        this.logger.error('Failed to generate growth strategy with AI', error);
         throw new InternalServerErrorException('Failed to generate growth strategy.');
       }
     }
