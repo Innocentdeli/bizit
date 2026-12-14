@@ -1464,12 +1464,15 @@ class NetworkEscrowDepositDB(Base):
 
 
 class NetworkPayoutDB(Base):
-    """One creator withdrawal, paid through BizitPay. The amount is taken from the wallet when the
+    """One withdrawal, paid through BizitPay. The amount is taken from the payee's balance when the
     row is created; it is returned only if BizitPay definitively refuses before paying.
-    status: reserved -> funded -> released | failed (returned to the wallet)."""
+    status: reserved -> funded -> released | failed (returned to the balance).
+    source: "network" = a distributor wallet (user_id is the MoniGrot user id);
+            "talent"  = a marketing-os creator's gig earnings (user_id is the talent id)."""
     __tablename__ = "network_payouts"
     id            = Column(String, primary_key=True)  # mgpay_<hex>: also the BizitPay partnerReference
     user_id       = Column(String, nullable=False, index=True)
+    source        = Column(String, default="network", nullable=False)
     amount        = Column(Float, nullable=False)
     currency      = Column(String, default="NGN")
     bizitpay_id   = Column(String, nullable=False)
@@ -1545,6 +1548,10 @@ def _ensure_bounty_columns():
             if col_name not in wallet_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE network_distributor_wallets ADD COLUMN {col_name} {col_type}"))
+        payout_cols = {c["name"] for c in inspector.get_columns("network_payouts")}
+        if "source" not in payout_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE network_payouts ADD COLUMN source VARCHAR NOT NULL DEFAULT 'network'"))
         # One conversion per store order per bounty: a store retrying its webhook (or Paystack and
         # the store both reporting the same sale) can never pay a creator twice.
         with engine.begin() as conn:
@@ -3575,7 +3582,8 @@ def get_distributor_wallet(user_id: str, db: Session = Depends(get_db)):
         "pendingPayouts": [
             {"id": p.id, "amount": p.amount, "status": p.status, "createdAt": p.created_at.isoformat() if p.created_at else None}
             for p in db.query(NetworkPayoutDB).filter(
-                NetworkPayoutDB.user_id == user_id, NetworkPayoutDB.status.in_(["reserved", "funded"])
+                NetworkPayoutDB.user_id == user_id, NetworkPayoutDB.source == "network",
+                NetworkPayoutDB.status.in_(["reserved", "funded"])
             ).all()
         ],
         "activeClaimsCount": len(claims),
@@ -3583,6 +3591,7 @@ def get_distributor_wallet(user_id: str, db: Session = Depends(get_db)):
     }
 
 PAYOUT_MIN_AMOUNT = 1000.0
+BIZITPAY_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.\-]{1,59}"
 BIZITPAY_FEE_RATE = 0.02  # BizitPay keeps 2% of each payout (taken from the creator's payout)
 
 
@@ -3599,7 +3608,7 @@ class LinkBizitpayRequest(BaseModel):
 async def link_bizitpay_account(req: LinkBizitpayRequest, db: Session = Depends(get_db)):
     """Saves where a creator's payouts go, after BizitPay confirms the account can be paid."""
     bizitpay_id = (req.bizitpay_id or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{1,59}", bizitpay_id):
+    if not re.fullmatch(BIZITPAY_ID_PATTERN, bizitpay_id):
         raise HTTPException(status_code=400, detail="Enter your BizitPay ID, for example BZ-YOURNAME.")
     if not bizitpay.configured():
         raise HTTPException(status_code=503, detail="Linking a BizitPay account isn't available yet.")
@@ -3748,6 +3757,8 @@ def _mark_payout_released(db: Session, payout: "NetworkPayoutDB") -> None:
     payout.status = "released"
     payout.released_at = datetime.utcnow()
     payout.last_error = None
+    if payout.source == "talent":
+        return  # a creator's withdrawal was counted in total_withdrawn when it was reserved
     wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == payout.user_id).with_for_update().first()
     if wallet:
         wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + payout.amount, 2)
@@ -3759,9 +3770,15 @@ def _mark_payout_released(db: Session, payout: "NetworkPayoutDB") -> None:
 
 
 def _fail_payout(db: Session, payout: "NetworkPayoutDB", reason: str) -> None:
-    """BizitPay never paid: put the money back in the creator's wallet."""
+    """BizitPay never paid: put the money back in the payee's balance."""
     payout.status = "failed"
     payout.last_error = reason[:300]
+    if payout.source == "talent":
+        from routers.marketing_os import TalentPayoutAccountDB  # lazy: marketing_os imports this module's models
+        acc = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == payout.user_id).with_for_update().first()
+        if acc:
+            acc.total_withdrawn = round(max(0.0, (acc.total_withdrawn or 0.0) - payout.amount), 2)
+        return
     wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == payout.user_id).with_for_update().first()
     if wallet:
         wallet.cleared_balance = round((wallet.cleared_balance or 0.0) + payout.amount, 2)

@@ -1,4 +1,4 @@
-import time, json, uuid, logging, os
+import time, json, uuid, logging, os, re
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,7 +12,7 @@ from database.database import get_db, engine
 from cognitive_kernel.gemini_client import GeminiClient
 from organism.mailer import send_transactional_email
 from organism.sms import send_sms
-from organism import paystack
+from organism import bizitpay
 from organism import meta_ads
 
 logger = logging.getLogger("marketing_os")
@@ -149,7 +149,8 @@ class RetentionRecipientDB(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class TalentPayoutAccountDB(Base):
-    """A talent's registered account for real payouts via Paystack Transfers or Web3 USDC."""
+    """A creator's payout record: where payouts go (their BizitPay ID) and how much they have withdrawn.
+    The bank/Paystack columns are legacy (payouts used to be direct bank transfers) and are kept for history."""
     __tablename__ = "marketing_os_talent_payout_accounts"
     id = Column(String, primary_key=True, default=lambda: f"payout_{uuid.uuid4().hex[:10]}")
     talent_id = Column(String, index=True, unique=True, nullable=False)
@@ -161,7 +162,8 @@ class TalentPayoutAccountDB(Base):
     crypto_wallet_address = Column(String, nullable=True)
     crypto_network = Column(String, default="base")
     preferred_rail = Column(String, default="bank")      # bank | crypto
-    total_withdrawn = Column(Float, default=0.0)
+    total_withdrawn = Column(Float, default=0.0)          # includes payouts still in progress at BizitPay
+    bizitpay_id = Column(String, nullable=True)           # where payouts go (checked with BizitPay)
     status = Column(String, default="pending")            # pending | verified | failed
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -184,7 +186,7 @@ def _ensure_schema_migrations():
                     conn.execute(text(f"ALTER TABLE marketing_os_gigs ADD COLUMN {col} {col_t}"))
 
         payout_cols = {c["name"] for c in inspector.get_columns("marketing_os_talent_payout_accounts")}
-        for col, col_t in [("crypto_wallet_address", "VARCHAR"), ("crypto_network", "VARCHAR DEFAULT 'base'"), ("preferred_rail", "VARCHAR DEFAULT 'bank'"), ("total_withdrawn", "FLOAT DEFAULT 0.0")]:
+        for col, col_t in [("crypto_wallet_address", "VARCHAR"), ("crypto_network", "VARCHAR DEFAULT 'base'"), ("preferred_rail", "VARCHAR DEFAULT 'bank'"), ("total_withdrawn", "FLOAT DEFAULT 0.0"), ("bizitpay_id", "VARCHAR")]:
             if col not in payout_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_talent_payout_accounts ADD COLUMN {col} {col_t}"))
@@ -899,75 +901,86 @@ async def apply_as_talent(req: ApplyAsTalentRequest, db: Session = Depends(get_d
     db.refresh(talent)
     return {"status": "applied", "talent": _talent_dict(talent)}
 
-class RegisterPayoutAccountRequest(BaseModel):
-    account_number: str
-    bank_code: str
-    bank_name: Optional[str] = None
+class LinkTalentBizitpayRequest(BaseModel):
+    bizitpay_id: str
     # Email of the signed-in user (set server-side by the web app); must own the profile.
     requester_email: Optional[str] = None
 
-@router.post("/talent/{talent_id}/payout-account", dependencies=[Depends(require_internal_caller)])
-async def register_payout_account(talent_id: str, req: RegisterPayoutAccountRequest, db: Session = Depends(get_db)):
-    """
-    Registers a contractor's bank account for real payouts via Paystack. The
-    account is only usable for a transfer once Paystack verifies it and
-    returns a recipient_code — if PAYSTACK_SECRET_KEY isn't configured or the
-    details don't verify, this is stored as status="failed" and honestly
-    reported, not silently accepted.
-    """
+
+def _owned_talent(db: Session, talent_id: str, requester_email: Optional[str], action: str) -> "WorkforceTalentDB":
     talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == talent_id).first()
     if not talent:
         raise HTTPException(status_code=404, detail="Creator profile not found")
-    if not req.requester_email or (talent.email or "").strip().lower() != req.requester_email.strip().lower():
-        raise HTTPException(status_code=403, detail="You can only change your own payout account.")
+    if not requester_email or (talent.email or "").strip().lower() != requester_email.strip().lower():
+        raise HTTPException(status_code=403, detail=f"You can only {action}.")
+    return talent
 
-    recipient = await paystack.create_transfer_recipient(talent.name, req.account_number, req.bank_code)
 
-    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first()
+@router.post("/talent/{talent_id}/bizitpay-account", dependencies=[Depends(require_internal_caller)])
+async def link_talent_bizitpay_account(talent_id: str, req: LinkTalentBizitpayRequest, db: Session = Depends(get_db)):
+    """Saves where a creator's payouts go, after BizitPay confirms the account can be paid."""
+    from routers.marketing_network import BIZITPAY_ID_PATTERN
+    _owned_talent(db, talent_id, req.requester_email, "change your own payout account")
+    bizitpay_id = (req.bizitpay_id or "").strip()
+    if not re.fullmatch(BIZITPAY_ID_PATTERN, bizitpay_id):
+        raise HTTPException(status_code=400, detail="Enter your BizitPay ID, for example BZ-YOURNAME.")
+    if not bizitpay.configured():
+        raise HTTPException(status_code=503, detail="Linking a BizitPay account isn't available yet.")
+    try:
+        provider = await bizitpay.get_provider(bizitpay_id)
+    except bizitpay.BizitpayError:
+        raise HTTPException(status_code=503, detail="We couldn't check that BizitPay ID right now. Please try again shortly.")
+    if not provider:
+        raise HTTPException(status_code=404, detail="No BizitPay account has that ID. Check it in your BizitPay profile.")
+    if not provider.get("canReceivePayments"):
+        raise HTTPException(status_code=400, detail="That BizitPay account can't receive payments yet. Finish setting it up in BizitPay first.")
+
+    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).with_for_update().first()
     if not account:
-        account = TalentPayoutAccountDB(talent_id=talent_id)
+        account = TalentPayoutAccountDB(talent_id=talent_id, total_withdrawn=0.0)
         db.add(account)
-
-    account.account_number = req.account_number
-    account.bank_code = req.bank_code
-    account.bank_name = req.bank_name
-    if recipient:
-        account.paystack_recipient_code = recipient["recipient_code"]
-        account.account_name = recipient.get("account_name")
-        account.status = "verified"
-    else:
-        # Never keep a recipient code that points at the previous account.
-        account.paystack_recipient_code = None
-        account.account_name = None
-        account.status = "failed"
-
+    account.bizitpay_id = provider.get("bizitpayId") or bizitpay_id
+    account.preferred_rail = "bizitpay"
+    account.status = "verified"
     db.commit()
-    db.refresh(account)
+    return {"ok": True, "bizitpay_id": account.bizitpay_id, "name": provider.get("name")}
 
+
+@router.post("/talent/{talent_id}/payout-account", dependencies=[Depends(require_internal_caller)])
+async def register_payout_account(talent_id: str):
+    """Retired: payouts go to the creator's BizitPay account, not straight to a bank."""
+    raise HTTPException(status_code=410, detail="Payouts now go to your BizitPay account. Link your BizitPay ID instead.")
+
+
+def _payout_account_view(account: Optional["TalentPayoutAccountDB"]) -> Dict[str, Any]:
     return {
-        "status": account.status,
-        "account_id": account.id,
-        "verified": account.status == "verified",
-        "message": None if recipient else "We could not verify this bank account. Check the details and try again.",
+        "registered": bool(account and account.bizitpay_id),
+        "status": (account.status if account else None) or "unregistered",
+        "bizitpay_id": account.bizitpay_id if account else None,
     }
+
 
 @router.get("/talent/{talent_id}/payout-account")
 async def get_payout_account(talent_id: str, db: Session = Depends(get_db)):
     account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first()
-    if not account:
-        return {"registered": False}
-    return {
-        "registered": True,
-        "status": account.status,
-        "bank_name": account.bank_name,
-        "account_number_masked": f"***{account.account_number[-4:]}" if account.account_number else None,
-        "account_name": account.account_name,
-    }
+    return _payout_account_view(account)
 
-@router.get("/payout-banks")
-async def get_payout_banks():
-    """Paystack's supported bank list, to populate a bank-select UI. Empty if PAYSTACK_SECRET_KEY isn't configured."""
-    return {"banks": await paystack.list_banks()}
+
+def _talent_payout_settings(db: Session, talent_id: str) -> Dict[str, Any]:
+    from routers.marketing_network import NetworkPayoutDB, PAYOUT_MIN_AMOUNT, BIZITPAY_FEE_RATE
+    pending = db.query(NetworkPayoutDB).filter(
+        NetworkPayoutDB.source == "talent", NetworkPayoutDB.user_id == talent_id,
+        NetworkPayoutDB.status.in_(["reserved", "funded"]),
+    ).all()
+    return {
+        "payouts_available": network_payouts_enabled() and bizitpay.configured(),
+        "payout_fee_percent": BIZITPAY_FEE_RATE * 100,
+        "min_withdrawal": PAYOUT_MIN_AMOUNT,
+        "pending_payouts": [
+            {"id": p.id, "amount": p.amount, "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else None}
+            for p in pending
+        ],
+    }
 
 @router.get("/gigs")
 async def get_work_order_gigs(project_id: Optional[str] = None, status: Optional[str] = None, assigned_talent_id: Optional[str] = None, db: Session = Depends(get_db)):
@@ -1058,7 +1071,8 @@ async def get_creator_stats(talent_id: str, db: Session = Depends(get_db)):
     _ensure_seed_talent(db)
     talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == talent_id).first()
     if not talent:
-        talent = db.query(WorkforceTalentDB).first()
+        # Never fall back to another creator's profile: that would show them someone else's earnings.
+        raise HTTPException(status_code=404, detail="Creator profile not found")
 
     gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.assigned_talent_id == (talent.id if talent else talent_id)).all()
     completed = [g for g in gigs if g.status in ("merchant_approved", "paid", "ai_approved")]
@@ -1096,16 +1110,8 @@ async def get_creator_stats(talent_id: str, db: Session = Depends(get_db)):
             "reliability_score": talent.reliability_score if talent else 90.0,
             "conversion_rating": talent.conversion_rating if talent else 88.0,
         },
-        "payout_account": {
-            "registered": account is not None,
-            "status": account.status if account else "unregistered",
-            "bank_name": account.bank_name if account else None,
-            "account_number_masked": f"***{account.account_number[-4:]}" if account and account.account_number else None,
-            "account_name": account.account_name if account else None,
-            "crypto_wallet_address": account.crypto_wallet_address if account else None,
-            "crypto_network": account.crypto_network if account else "base",
-            "preferred_rail": account.preferred_rail if account else "bank",
-        },
+        "payout_account": _payout_account_view(account),
+        "payouts": _talent_payout_settings(db, talent.id),
         "capability_scores": capability_scores,
     }
 
@@ -1765,12 +1771,7 @@ class CreatorWithdrawRequest(BaseModel):
     # Email of the signed-in user making the request (set server-side by the web app).
     # Must match the talent profile, so nobody can withdraw another creator's earnings.
     requester_email: Optional[str] = None
-    payout_method: Optional[str] = "bank" # "bank" | "crypto"
-    bank_name: Optional[str] = None
-    bank_code: Optional[str] = None
-    account_number: Optional[str] = None
-    account_name: Optional[str] = None
-    crypto_address: Optional[str] = None
+    currency: Optional[str] = "NGN"
     crypto_network: Optional[str] = "base"
     currency: Optional[str] = "NGN"
 
@@ -1843,36 +1844,27 @@ def _needs_human_review(reason: str) -> Dict[str, Any]:
 @router.post("/creator/{talent_id}/withdraw", dependencies=[Depends(require_internal_caller)])
 async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest, db: Session = Depends(get_db)):
     """
-    Withdraw a creator's cleared earnings to their bank via Paystack.
+    Withdraw a creator's cleared gig earnings to their BizitPay account.
 
     - Only the creator themself (matched by email) can withdraw.
-    - The amount is reserved (total_withdrawn incremented) under a row lock
-      before calling Paystack and returned if the transfer is not accepted,
-      so concurrent requests cannot overdraw.
-    - USDC payouts are refused until a real on-chain transfer exists.
+    - The amount is reserved (total_withdrawn incremented) under a row lock together with the
+      payout record, so concurrent requests cannot overdraw.
+    - BizitPay pays it from MoniGrot's BizitPay balance (the same payout pipeline as network
+      withdrawals: a one-milestone deal, funded and released, retried by the scheduler). If BizitPay
+      refuses before paying, the reservation is returned; once funded it is never returned.
     """
+    from routers.marketing_network import NetworkPayoutDB, advance_payout, PAYOUT_MIN_AMOUNT, _payout_net
     if req.amount is None or req.amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
-    if not network_payouts_enabled():
+    if not network_payouts_enabled() or not bizitpay.configured():
         raise HTTPException(status_code=503, detail=PAYOUTS_PAUSED_MESSAGE)
-    if req.payout_method == "crypto":
-        raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")
-
-    talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == talent_id).first()
-    if not talent:
-        raise HTTPException(status_code=404, detail="Creator profile not found")
-    if not req.requester_email or (talent.email or "").strip().lower() != req.requester_email.strip().lower():
-        raise HTTPException(status_code=403, detail="You can only withdraw your own earnings.")
+    if (req.currency or "NGN").upper() != "NGN":
+        raise HTTPException(status_code=400, detail="Withdrawals are paid in Naira for now.")
+    _owned_talent(db, talent_id, req.requester_email, "withdraw your own earnings")
 
     amount = round(float(req.amount), 2)
-
-    # Ensure the payout account row exists, then lock it.
-    if not db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first():
-        db.add(TalentPayoutAccountDB(talent_id=talent_id, total_withdrawn=0.0, status="pending"))
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()  # created concurrently
+    if amount < PAYOUT_MIN_AMOUNT:
+        raise HTTPException(status_code=400, detail=f"The smallest withdrawal is ₦{PAYOUT_MIN_AMOUNT:,.0f}.")
 
     account = (
         db.query(TalentPayoutAccountDB)
@@ -1880,6 +1872,9 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
         .with_for_update()
         .first()
     )
+    if not account or not account.bizitpay_id:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Link your BizitPay account first. Your payouts are sent there.")
     gigs = db.query(WorkOrderGigDB).filter(
         WorkOrderGigDB.assigned_talent_id == talent_id,
         WorkOrderGigDB.status.in_(CLEARED_GIG_STATUSES),
@@ -1890,68 +1885,35 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
         db.rollback()
         raise HTTPException(status_code=400, detail=f"Insufficient cleared balance. Available: ₦{cleared_balance:,.0f}")
 
-    account_name = req.account_name or account.account_name
-    account_number = req.account_number or account.account_number
-    bank_code = req.bank_code or account.bank_code
-    if not account_name or not account_number or not bank_code:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Bank account details are required")
-
-    bank_changed = account_number != account.account_number or bank_code != account.bank_code
-    recipient_code = None if bank_changed else account.paystack_recipient_code
-
-    # Reserve.
+    payout = NetworkPayoutDB(
+        id=f"mgpay_{uuid.uuid4().hex}",
+        user_id=talent_id,
+        source="talent",
+        amount=amount,
+        currency="NGN",
+        bizitpay_id=account.bizitpay_id,
+        status="reserved",
+    )
     account.total_withdrawn = round((account.total_withdrawn or 0.0) + amount, 2)
+    db.add(payout)
     db.commit()
 
-    def _release_reservation() -> None:
-        acc = (
-            db.query(TalentPayoutAccountDB)
-            .filter(TalentPayoutAccountDB.talent_id == talent_id)
-            .with_for_update()
-            .first()
-        )
-        if acc:
-            acc.total_withdrawn = round(max(0.0, (acc.total_withdrawn or 0.0) - amount), 2)
-            db.commit()
-
-    try:
-        if not recipient_code:
-            recipient = await paystack.create_transfer_recipient(account_name, account_number, bank_code)
-            if not recipient:
-                _release_reservation()
-                raise HTTPException(status_code=502, detail="We could not verify this bank account. Check the details and try again.")
-            recipient_code = recipient["recipient_code"]
-        transfer = await paystack.initiate_transfer(
-            amount, recipient_code, reason="MoniGrot creator earnings", reference=f"cw_{uuid.uuid4().hex}"
-        )
-    except HTTPException:
-        raise
-    except Exception:
-        _release_reservation()
-        raise
-    if not transfer:
-        _release_reservation()
-        raise HTTPException(status_code=502, detail="The bank transfer could not be started. Your balance was not deducted.")
-
-    account = db.query(TalentPayoutAccountDB).filter(TalentPayoutAccountDB.talent_id == talent_id).first()
-    account.paystack_recipient_code = recipient_code
-    account.bank_name = req.bank_name or account.bank_name
-    account.bank_code = bank_code
-    account.account_number = account_number
-    account.account_name = account_name
-    account.preferred_rail = "bank"
-    account.status = "verified"
-    db.commit()
-
+    await advance_payout(db, payout.id)
+    payout = db.query(NetworkPayoutDB).filter(NetworkPayoutDB.id == payout.id).first()
+    net = _payout_net(amount)
+    messages = {
+        "released": f"₦{net:,.2f} is in your BizitPay account (₦{amount:,.2f} less BizitPay's 2% fee).",
+        "failed": "Your withdrawal couldn't be sent, so the money is back in your balance. Please try again later.",
+    }
+    remaining = cleared_balance if payout.status == "failed" else max(0.0, cleared_balance - amount)
     return {
-        "ok": True,
-        "withdrawn": amount,
-        "remaining_balance": max(0.0, cleared_balance - amount),
-        "payout_method": "bank",
-        "reference": transfer.get("reference"),
-        "paystack_status": transfer.get("status"),
-        "message": f"₦{amount:,.0f} is on its way to {account.bank_name or 'your bank'} ({account_number}).",
+        "ok": payout.status != "failed",
+        "payout_id": payout.id,
+        "status": payout.status,
+        "withdrawn": amount if payout.status != "failed" else 0.0,
+        "net_amount": net,
+        "remaining_balance": round(remaining, 2),
+        "message": messages.get(payout.status, "Your withdrawal is being sent to your BizitPay account."),
     }
 
 @router.post("/gig/{gig_id}/appeal", dependencies=[Depends(require_internal_caller)])
