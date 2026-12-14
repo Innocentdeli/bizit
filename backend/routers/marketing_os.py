@@ -101,6 +101,8 @@ class ApprovalGateDB(Base):
     risk_level = Column(String, default="medium")
     status = Column(String, default="pending_merchant")
     gig_id = Column(String, nullable=True)                # set for approve_gig_payout gates, to route real payouts
+    details = Column(Text, nullable=True)                 # JSON: what exactly was approved (ad_launch: platform, daily budget, days, ad)
+    consumed_at = Column(DateTime, nullable=True)         # ad_launch: set when the approval was used to launch; one launch per approval
     reviewed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -170,6 +172,28 @@ class TalentPayoutAccountDB(Base):
     status = Column(String, default="pending")            # pending | verified | failed
     created_at = Column(DateTime, default=datetime.utcnow)
 
+class AdDeploymentDB(Base):
+    """An ad created on a merchant's ad account. Never holds the platform token:
+    the web server passes it per request from its own encrypted store."""
+    __tablename__ = "marketing_os_ad_deployments"
+    id = Column(String, primary_key=True, default=lambda: f"dep_{uuid.uuid4().hex[:10]}")
+    user_id = Column(String, index=True, nullable=False)
+    project_id = Column(String, index=True, nullable=False)
+    gate_id = Column(String, index=True, nullable=False)  # the ad_launch approval it was created under
+    platform = Column(String, nullable=False)
+    platform_campaign_id = Column(String, index=True, nullable=True)
+    platform_adset_id = Column(String, nullable=True)
+    platform_ad_id = Column(String, nullable=True)
+    platform_budget_id = Column(String, nullable=True)
+    approved_daily_budget = Column(Float, nullable=False)  # ceiling: raising above this needs a new approval
+    daily_budget = Column(Float, nullable=False)
+    days = Column(Integer, nullable=False)
+    ends_on = Column(String, nullable=True)                # YYYY-MM-DD; the platform stops the ad then
+    target_cac = Column(Float, default=0.0)
+    status = Column(String, default="paused")              # paused | test | throttled
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 Base.metadata.create_all(bind=engine)
 
 def _ensure_schema_migrations():
@@ -187,6 +211,10 @@ def _ensure_schema_migrations():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE marketing_os_approval_gates ADD COLUMN gig_id VARCHAR"))
             logger.info("[marketing_os] Added gig_id column to marketing_os_approval_gates")
+        for col, col_t in [("details", "TEXT"), ("consumed_at", "TIMESTAMP")]:
+            if col not in gate_cols:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE marketing_os_approval_gates ADD COLUMN {col} {col_t}"))
 
         gig_cols = {c["name"] for c in inspector.get_columns("marketing_os_gigs")}
         for col, col_t in [("dispute_status", "VARCHAR DEFAULT 'none'"), ("dispute_reason", "TEXT"), ("arbitration_verdict", "TEXT")]:
@@ -850,6 +878,8 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
                 "description": gate.description, "cost_amount": gate.cost_amount,
                 "risk_level": gate.risk_level, "status": gate.status,
                 "reviewed_at": gate.reviewed_at.isoformat() if gate.reviewed_at else None,
+                "details": _gate_details(gate),
+                "used": gate.consumed_at is not None,
             }
             for gate in gates
         ],
@@ -919,7 +949,140 @@ async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Sessi
             project.current_stage = "EXECUTE"
 
     db.commit()
-    return {"status": "success", "gate_id": gate.id, "new_status": gate.status}
+    return {
+        "status": "success", "gate_id": gate.id, "new_status": gate.status,
+        "action_type": gate.action_type, "project_id": gate.project_id,
+    }
+
+# ─── Ad launches: one approval per launch ────────────────────────────────────
+# Nothing is created on a merchant's ad account without an approved ad_launch
+# gate that names the platform, daily budget and number of days. Each approval
+# launches once, and the platform is told to stop the ad after those days, so the
+# most it can spend is what the merchant approved.
+
+AD_PLATFORMS = {"meta": "Facebook and Instagram", "google": "Google", "tiktok": "TikTok"}
+MAX_AD_DAYS = 90
+OPEN_GATE_STATUSES = ("pending_merchant", "approved", "auto_approved")
+
+
+def _gate_details(gate: "ApprovalGateDB") -> Optional[Dict[str, Any]]:
+    if not gate.details:
+        return None
+    try:
+        return json.loads(gate.details)
+    except (TypeError, ValueError):
+        return None
+
+
+def ad_budget_committed(db: Session, project_id: str) -> float:
+    """Money already promised to ads on this project: launches waiting for, or given, approval."""
+    gates = db.query(ApprovalGateDB).filter(
+        ApprovalGateDB.project_id == project_id,
+        ApprovalGateDB.action_type == "ad_launch",
+        ApprovalGateDB.status.in_(OPEN_GATE_STATUSES),
+    ).all()
+    return round(sum(g.cost_amount or 0.0 for g in gates), 2)
+
+
+class AdLaunchRequest(BaseModel):
+    requester_user_id: str
+    platform: str
+    daily_budget: float = Field(gt=0)
+    days: int = Field(ge=1, le=MAX_AD_DAYS)
+    objective: str
+    target_cac: float = Field(ge=0)
+    campaign_name: Optional[str] = None
+    headline: Optional[str] = None
+    body: Optional[str] = None
+    image_url: Optional[str] = None
+    destination_url: Optional[str] = None
+    keywords: Optional[List[str]] = None
+    audience_countries: Optional[List[str]] = None
+
+
+@router.post("/project/{project_id}/ad-launch-request", dependencies=[Depends(require_internal_caller)])
+async def request_ad_launch(project_id: str, req: AdLaunchRequest, db: Session = Depends(get_db)):
+    """Asks the merchant to approve one ad launch. Never auto-approved."""
+    if req.platform not in AD_PLATFORMS:
+        raise HTTPException(status_code=400, detail="Choose Facebook and Instagram, Google or TikTok.")
+    project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == project_id).with_for_update().first()
+    if not project or project.user_id != req.requester_user_id:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    if project.status == "cancelled":
+        raise HTTPException(status_code=400, detail="This campaign has been cancelled.")
+
+    amount = round(req.daily_budget * req.days, 2)
+    left = round((project.budget_total or 0.0) - (project.budget_spent or 0.0) - ad_budget_committed(db, project_id), 2)
+    if amount > left:
+        cur = project.budget_currency or "NGN"
+        raise HTTPException(
+            status_code=400,
+            detail=f"This ad needs {cur} {amount:,.0f} but the campaign has {cur} {max(left, 0):,.0f} left.",
+        )
+
+    label = AD_PLATFORMS[req.platform]
+    cur = project.budget_currency or "NGN"
+    details = req.model_dump(exclude={"requester_user_id"})
+    details["campaign_name"] = (req.campaign_name or project.title)[:120]
+    gate = ApprovalGateDB(
+        project_id=project_id, user_id=req.requester_user_id,
+        title=f"Run ads on {label}",
+        action_type="ad_launch",
+        description=(
+            f"Spend up to {cur} {req.daily_budget:,.0f} a day for {req.days} days on {label} "
+            f"({cur} {amount:,.0f} in total), billed to your ad account. The ad is set up switched off "
+            f"and stops by itself after {req.days} days."
+        ),
+        cost_amount=amount, risk_level="high", status="pending_merchant",
+        details=json.dumps(details),
+    )
+    db.add(gate)
+    db.commit()
+    return {"status": "success", "gate_id": gate.id, "amount": amount, "description": gate.description}
+
+
+def claim_ad_launch_gate(db: Session, gate_id: str, user_id: str, project_id: str, platform: str, daily_budget: float) -> Dict[str, Any]:
+    """Marks an approved ad_launch gate as used and returns what was approved.
+    Raises if it isn't the merchant's, isn't approved, was already used, or doesn't match."""
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
+    if not gate or gate.user_id != user_id or gate.project_id != project_id or gate.action_type != "ad_launch":
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if gate.status != "approved":
+        raise HTTPException(status_code=403, detail="Approve this ad before it can be set up.")
+    if gate.consumed_at is not None:
+        raise HTTPException(status_code=409, detail="This approval has already been used. Ask for a new one.")
+    details = _gate_details(gate) or {}
+    if details.get("platform") != platform or abs(float(details.get("daily_budget", -1)) - float(daily_budget)) > 0.005:
+        raise HTTPException(status_code=403, detail="This ad doesn't match what you approved. Ask for a new approval.")
+    gate.consumed_at = datetime.utcnow()
+    db.commit()
+    return details
+
+
+def release_ad_launch_gate(db: Session, gate_id: str) -> None:
+    """The launch failed, so the approval can be used again."""
+    db.rollback()
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
+    if gate:
+        gate.consumed_at = None
+        db.commit()
+
+
+def record_ad_deployment(db: Session, *, user_id: str, project_id: str, gate_id: str, platform: str,
+                         daily_budget: float, days: int, ends_on: str, target_cac: float, status: str,
+                         platform_campaign_id: Optional[str], platform_adset_id: Optional[str] = None,
+                         platform_ad_id: Optional[str] = None, platform_budget_id: Optional[str] = None) -> "AdDeploymentDB":
+    dep = AdDeploymentDB(
+        user_id=user_id, project_id=project_id, gate_id=gate_id, platform=platform,
+        platform_campaign_id=platform_campaign_id, platform_adset_id=platform_adset_id,
+        platform_ad_id=platform_ad_id, platform_budget_id=platform_budget_id,
+        approved_daily_budget=daily_budget, daily_budget=daily_budget, days=days, ends_on=ends_on,
+        target_cac=target_cac, status=status,
+    )
+    db.add(dep)
+    db.commit()
+    return dep
+
 
 @router.get("/talent")
 async def get_workforce_talent(role: Optional[str] = None, db: Session = Depends(get_db)):

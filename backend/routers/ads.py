@@ -13,7 +13,7 @@ import uuid
 import httpx
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from database.database import get_db
 from database.models import AdCampaign
@@ -37,6 +37,7 @@ class ConnectPlatformRequest(BaseModel):
 class DeployMetaRequest(BaseModel):
     user_id: str
     project_id: str
+    gate_id: str          # approved ad_launch gate this launch is made under
     campaign_name: str
     objective: str        # "CONVERSIONS" | "TRAFFIC" | "REACH" | "BRAND_AWARENESS"
     daily_budget: float   # in Naira (will be converted to platform currency)
@@ -55,6 +56,7 @@ class DeployMetaRequest(BaseModel):
 class DeployGoogleRequest(BaseModel):
     user_id: str
     project_id: str
+    gate_id: str
     campaign_name: str
     objective: str        # "MAXIMIZE_CONVERSIONS" | "TARGET_CPA" | "MAXIMIZE_CLICKS"
     daily_budget: float
@@ -69,6 +71,7 @@ class DeployGoogleRequest(BaseModel):
 class DeployTikTokRequest(BaseModel):
     user_id: str
     project_id: str
+    gate_id: str
     campaign_name: str
     objective: str        # "CONVERSIONS" | "TRAFFIC" | "REACH"
     daily_budget: float
@@ -200,8 +203,45 @@ async def get_platform_connections(user_id: str):
 # META MARKETING API DEPLOY
 # ─────────────────────────────────────────────────────────────────────────────
 
+async def _deploy_with_approval(db: Session, req, platform: str, run):
+    """Every launch spends under exactly one approved ad_launch gate.
+    The gate is used up before calling the platform and given back if the launch fails."""
+    from routers.marketing_os import claim_ad_launch_gate, release_ad_launch_gate, record_ad_deployment
+
+    details = claim_ad_launch_gate(db, req.gate_id, req.user_id, req.project_id, platform, req.daily_budget)
+    days = int(details.get("days") or 0)
+    if days < 1:
+        release_ad_launch_gate(db, req.gate_id)
+        raise HTTPException(status_code=400, detail="This approval has no end date. Ask for a new one.")
+    end = datetime.now(timezone.utc) + timedelta(days=days)
+    try:
+        result = await run(end, days)
+    except BaseException:
+        release_ad_launch_gate(db, req.gate_id)
+        raise
+
+    dep = result.get("deployment") or {}
+    try:
+        record_ad_deployment(
+            db, user_id=req.user_id, project_id=req.project_id, gate_id=req.gate_id, platform=platform,
+            daily_budget=req.daily_budget, days=days, ends_on=end.strftime("%Y-%m-%d"),
+            target_cac=req.target_cac, status=dep.get("status") or "paused",
+            platform_campaign_id=dep.get("platform_campaign_id"), platform_adset_id=dep.get("platform_adset_id"),
+            platform_ad_id=dep.get("platform_ad_id"), platform_budget_id=dep.get("platform_budget_id"),
+        )
+    except Exception:
+        # The ad exists on the platform, so the approval stays used.
+        logger.exception("ads: launched but could not record deployment gate=%s", req.gate_id)
+    result.setdefault("deployment", {})["ends_on"] = end.strftime("%Y-%m-%d")
+    return result
+
+
 @router.post("/deploy/meta")
-async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: BackgroundTasks):
+async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    return await _deploy_with_approval(db, req, "meta", lambda end, days: _deploy_meta(req, background_tasks, end))
+
+
+async def _deploy_meta(req: DeployMetaRequest, background_tasks: BackgroundTasks, end: datetime):
     """
     Deploy a campaign directly to Meta Ads Manager via the Marketing API.
     Creates: Campaign → AdSet → Ad in one call.
@@ -278,6 +318,8 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
                     "billing_event": "IMPRESSIONS",
                     "optimization_goal": "OFFSITE_CONVERSIONS" if req.objective == "CONVERSIONS" else "REACH",
                     "targeting": str(targeting),
+                    # The campaign above is paused; the ad set stops by itself at the approved end.
+                    "end_time": end.strftime("%Y-%m-%dT%H:%M:%S+0000"),
                     "status": "ACTIVE",
                     "access_token": req.access_token,
                 }
@@ -378,7 +420,11 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/deploy/google")
-async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: BackgroundTasks):
+async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    return await _deploy_with_approval(db, req, "google", lambda end, days: _deploy_google(req, end))
+
+
+async def _deploy_google(req: DeployGoogleRequest, end: datetime):
     """
     Deploy a search campaign to Google Ads via the Google Ads API v15.
     Creates: Campaign → Ad Group → Responsive Search Ad.
@@ -453,6 +499,7 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
                     "create": {
                         "name": req.campaign_name,
                         "status": "PAUSED",  # nothing spends until the merchant enables it
+                        "end_date": end.strftime("%Y-%m-%d"),  # stops at the approved end
                         "campaign_budget": budget_resource,
                         "advertising_channel_type": "SEARCH",
                         "bidding_strategy_type": req.objective,
@@ -504,7 +551,11 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/deploy/tiktok")
-async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: BackgroundTasks):
+async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    return await _deploy_with_approval(db, req, "tiktok", lambda end, days: _deploy_tiktok(req, end, days))
+
+
+async def _deploy_tiktok(req: DeployTikTokRequest, end: datetime, days: int):
     """
     Deploy a campaign to TikTok Ads via the TikTok Marketing API.
     Creates: Campaign → Ad Group → Ad.
@@ -554,7 +605,8 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
                 "campaign_name": req.campaign_name,
                 "objective_type": req.objective,
                 "budget_mode": "BUDGET_MODE_TOTAL",
-                "budget": req.daily_budget * 30,  # TikTok uses total budget; estimate 30-day
+                # The total is exactly what the merchant approved (daily budget x days).
+                "budget": round(req.daily_budget * days, 2),
                 "operation_status": "DISABLE",  # nothing spends until the merchant enables it
             }
             campaign_resp = await client.post(
@@ -577,6 +629,8 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
                 "budget_mode": "BUDGET_MODE_DAY",
                 "budget": req.daily_budget,
                 "schedule_type": "SCHEDULE_START_END",
+                "schedule_start_time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                "schedule_end_time": end.strftime("%Y-%m-%d %H:%M:%S"),
                 "operation_status": "ENABLE",
                 "location_ids": ["NG"],
                 "age_groups": ["AGE_18_24", "AGE_25_34", "AGE_35_44"],
@@ -682,12 +736,31 @@ async def get_deployments(project_id: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/throttle")
-async def throttle_campaign_budget(req: ThrottleRequest):
+async def throttle_campaign_budget(req: ThrottleRequest, db: Session = Depends(get_db)):
     """
     Grot's autonomous CPA guard.
     Called automatically when live CPA > target_cac.
-    Reduces daily budget by calling the platform API directly.
+    Lowers the daily budget by calling the platform API directly. It can never
+    raise a budget above what the merchant approved; that needs a new approval.
     """
+    from routers.marketing_os import AdDeploymentDB
+
+    dep = db.query(AdDeploymentDB).filter(
+        AdDeploymentDB.user_id == req.user_id,
+        AdDeploymentDB.project_id == req.project_id,
+        AdDeploymentDB.platform == req.platform,
+        AdDeploymentDB.platform_campaign_id == req.platform_campaign_id,
+    ).with_for_update().first()
+    if not dep:
+        raise HTTPException(status_code=404, detail="Ad not found")
+    if req.new_daily_budget <= 0:
+        raise HTTPException(status_code=400, detail="The daily budget must be more than zero.")
+    if req.new_daily_budget > (dep.approved_daily_budget or 0) + 0.005:
+        raise HTTPException(status_code=403, detail="Raising this ad's budget needs a new approval.")
+    # Use the ids recorded at launch, not whatever the caller sends.
+    req.platform_adset_id = dep.platform_adset_id or req.platform_adset_id
+    req.platform_budget_id = dep.platform_budget_id or req.platform_budget_id
+
     result = {"status": "ok", "platform": req.platform, "new_daily_budget": req.new_daily_budget}
 
     if req.access_token.startswith("sandbox_") or req.platform_campaign_id.startswith(("meta_cmp_", "goog_cmp_", "tt_cmp_")):
@@ -697,6 +770,9 @@ async def throttle_campaign_budget(req: ThrottleRequest):
                 d["daily_budget"] = req.new_daily_budget
                 d["status"] = "throttled"
         result["message"] = f"[{req.platform.upper()} Sandbox] Daily budget throttled to ₦{req.new_daily_budget:,.0f}/day"
+        dep.daily_budget = req.new_daily_budget
+        dep.status = "throttled"
+        db.commit()
         return result
 
     try:
@@ -769,6 +845,10 @@ async def throttle_campaign_budget(req: ThrottleRequest):
                 result["message"] = f"TikTok ad group budget throttled to ₦{req.new_daily_budget:,.0f}/day"
 
         logger.info(f"CPA throttle applied: platform={req.platform} project={req.project_id} new_budget={req.new_daily_budget}")
+        dep.daily_budget = req.new_daily_budget
+        if req.new_daily_budget < (dep.approved_daily_budget or 0):
+            dep.status = "throttled"
+        db.commit()
 
     except Exception as e:
         logger.error(f"CPA throttle failed: {e}")
@@ -817,7 +897,12 @@ async def run_autonomous_optimizer(background_tasks: BackgroundTasks):
                         platform_budget_id=dep.get("platform_budget_id"),
                         platform_adset_id=dep.get("platform_adset_id"),
                     )
-                    th_result = await throttle_campaign_budget(th_req)
+                    from database.database import SessionLocal
+                    th_db = SessionLocal()
+                    try:
+                        th_result = await throttle_campaign_budget(th_req, th_db)
+                    finally:
+                        th_db.close()
                 except Exception as th_err:
                     logger.warning(f"[CPA Guard] Failed to actuate API throttle: {th_err}")
                     th_result = {"status": "error"}
