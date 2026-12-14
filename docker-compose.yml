@@ -90,6 +90,7 @@ services:
       - USE_REDIS=true
       - REDIS_HOST=redis
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-bizit}
+      - PULSE_INTERNAL_SECRET=${PULSE_INTERNAL_SECRET:?set PULSE_INTERNAL_SECRET (shared with the web app and engine)}
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002"]
     restart: always
 
@@ -133,4 +134,5 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-bizit}
+      - PULSE_INTERNAL_SECRET=${PULSE_INTERNAL_SECRET:?set PULSE_INTERNAL_SECRET (shared with the web app and engine)}
     restart: always

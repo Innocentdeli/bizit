@@ -25,14 +25,24 @@ def _secrets() -> list[str]:
     return [s for s in (os.getenv("PULSE_INTERNAL_SECRET"), os.getenv("PULSE_INTERNAL_SECRET_PREVIOUS")) if s]
 
 
-def require_internal_caller(x_internal_secret: Optional[str] = Header(default=None)) -> None:
+def internal_caller_status(x_internal_secret: Optional[str]) -> Optional[int]:
+    """None if the caller holds the internal secret, else the HTTP status to refuse with."""
     secrets = _secrets()
     if not secrets:
         if os.getenv("PULSE_ALLOW_UNAUTHENTICATED_INTERNAL") == "1":
-            return
+            return None
         logger.error("PULSE_INTERNAL_SECRET is not configured; refusing internal endpoint call")
-        raise HTTPException(status_code=503, detail="This service is temporarily unavailable.")
+        return 503
     if not x_internal_secret or not any(
         hmac.compare_digest(x_internal_secret.encode(), s.encode()) for s in secrets
     ):
+        return 403
+    return None
+
+
+def require_internal_caller(x_internal_secret: Optional[str] = Header(default=None)) -> None:
+    status = internal_caller_status(x_internal_secret)
+    if status == 503:
+        raise HTTPException(status_code=503, detail="This service is temporarily unavailable.")
+    if status:
         raise HTTPException(status_code=403, detail="Forbidden")

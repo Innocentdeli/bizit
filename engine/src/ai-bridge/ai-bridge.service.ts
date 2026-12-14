@@ -58,9 +58,15 @@ export class AiBridgeService {
 
   // ─── HTTP helpers ──────────────────────────────────────────────────────────
 
+  /** Pulse only answers callers holding the shared server secret (PULSE_INTERNAL_SECRET). */
+  private authHeaders(): Record<string, string> {
+    const secret = process.env.PULSE_INTERNAL_SECRET;
+    return secret ? { 'X-Internal-Secret': secret } : {};
+  }
+
   private async get(path: string): Promise<any> {
     try {
-      const res = await fetch(`${this.BASE}${path}`);
+      const res = await fetch(`${this.BASE}${path}`, { headers: this.authHeaders() });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       return res.json();
     } catch (err) {
@@ -73,7 +79,7 @@ export class AiBridgeService {
     try {
       const res = await fetch(`${this.BASE}${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
         body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);

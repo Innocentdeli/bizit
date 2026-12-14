@@ -1,7 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 import os
+import logging
 import sys
 
 # Load environment variables
@@ -15,6 +17,7 @@ from routers import search, chat, business, map_intel, admin, market_intel, revi
 from routers import brand, growth_loop, scale_mode, simulation, execution_hub
 from routers import marketing_network, marketing_os, federated_intelligence, data_sovereignty, store_connectors, whatsapp, attribution_capi, team_rbac
 from organism.scheduler import start_organism, stop_organism
+from auth.internal import internal_caller_status
 
 
 
@@ -65,6 +68,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Pulse is a private backend: only the MoniGrot web server and engine (holding PULSE_INTERNAL_SECRET)
+# may call it. Many routes trust user ids sent in the request, so an open route is an open account.
+# Registered after CORS so it runs first; preflight requests and the liveness probes stay open.
+PUBLIC_PATHS = {"/", "/health"}
+
+
+@app.middleware("http")
+async def require_internal_secret(request: Request, call_next):
+    if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+    status = internal_caller_status(request.headers.get("x-internal-secret"))
+    if status == 503:
+        return JSONResponse({"detail": "This service is temporarily unavailable."}, status_code=503)
+    if status:
+        return JSONResponse({"detail": "Forbidden"}, status_code=403)
+    return await call_next(request)
+
 
 # Include Routers
 app.include_router(chat.router, prefix="/chat", tags=["Chat & Intelligence"])
@@ -128,7 +149,8 @@ async def health_check():
             conn.execute(text("SELECT 1"))
         return {"status": "healthy", "database": "postgresql"}
     except Exception as e:
-        return {"status": "degraded", "database": "error", "detail": str(e)}
+        logging.getLogger(__name__).error(f"health check: database error: {e}")
+        return {"status": "degraded", "database": "error"}
 
 if __name__ == "__main__":
     import uvicorn
