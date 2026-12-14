@@ -48,8 +48,11 @@ def test_campaigns_roll_up_under_their_goal(db_session):
     _campaign(db_session, user, 30000, goal["id"])
     _campaign(db_session, user, 5000)  # not under the goal
 
-    p = db_session.query(MarketingProjectDB).filter(MarketingProjectDB.id == a).first()
-    p.budget_spent, p.acquired_count = 12000.0, 7
+    # Results come only from real sources: here, an ad the platform reported on.
+    from routers.marketing_os import AdDeploymentDB
+    db_session.add(AdDeploymentDB(user_id=user, project_id=a, gate_id="gate_x", platform="meta",
+                                  platform_campaign_id="c1", approved_daily_budget=1000, daily_budget=1000, days=30,
+                                  spend=12000.0, conversions=7.0))
     db_session.commit()
 
     g = get_goal(goal["id"], requester_user_id=user, db=db_session)

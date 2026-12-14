@@ -678,11 +678,22 @@ async def _deploy_tiktok(req: DeployTikTokRequest, end: datetime, days: int):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/insights/sync")
-async def sync_ad_insights(req: SyncInsightsRequest):
+async def sync_ad_insights(req: SyncInsightsRequest, db: Session = Depends(get_db)):
     """
-    Pull live CPA / ROAS / Impressions / Clicks / Spend from the platform.
-    Called every 30s from the LiveAdDeploymentEngine polling loop.
+    Pull lifetime spend / customers / revenue / clicks from the platform and store
+    them on the deployment, then re-measure its campaign. Called by the Ads tab
+    while it's open and hourly by the web app's cron job.
     """
+    from routers.marketing_os import AdDeploymentDB, MarketingProjectDB, measure_project
+
+    dep = db.query(AdDeploymentDB).filter(
+        AdDeploymentDB.user_id == req.user_id,
+        AdDeploymentDB.project_id == req.project_id,
+        AdDeploymentDB.platform == req.platform,
+        AdDeploymentDB.platform_campaign_id == req.platform_campaign_id,
+    ).first()
+    if not dep:
+        raise HTTPException(status_code=404, detail="Ad not found")
     try:
         if req.platform == "meta":
             insights = await _sync_meta_insights(
@@ -703,6 +714,18 @@ async def sync_ad_insights(req: SyncInsightsRequest):
             raise HTTPException(status_code=400, detail=f"Unknown platform: {req.platform}")
 
         _insights_cache[req.project_id] = insights
+        # Store only real platform numbers (a sync that failed or a test ad has no timestamp).
+        if insights.get("last_synced_at"):
+            dep.spend = float(insights.get("live_spend") or 0.0)
+            dep.impressions = int(insights.get("live_impressions") or 0)
+            dep.clicks = int(insights.get("live_clicks") or 0)
+            dep.conversions = float(insights.get("live_conversions") or 0.0)
+            dep.revenue = float(insights.get("live_revenue") or 0.0)
+            dep.metrics_synced_at = datetime.utcnow()
+            project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == dep.project_id).first()
+            if project:
+                measure_project(db, project)
+            db.commit()
         return {"status": "ok", "insights": insights}
 
     except Exception as e:
@@ -727,7 +750,7 @@ async def get_deployments(project_id: str):
     """Return all deployment records for a project."""
     return {
         "project_id": project_id,
-        "deployments": _deployments.get(project_id, [])
+        "deployments": [_public_deployment(d) for d in _deployments.get(project_id, [])]
     }
 
 
@@ -970,7 +993,7 @@ async def _sync_meta_insights(project_id: str, campaign_id: str, ad_account_id: 
                 f"https://graph.facebook.com/v19.0/{campaign_id}/insights",
                 params={
                     "fields": "impressions,clicks,spend,actions,action_values",
-                    "date_preset": "today",
+                    "date_preset": "maximum",  # lifetime of the campaign
                     "access_token": access_token,
                 }
             )
@@ -1003,6 +1026,8 @@ async def _sync_meta_insights(project_id: str, campaign_id: str, ad_account_id: 
                 "live_impressions": impressions,
                 "live_clicks": clicks,
                 "live_spend": round(spend, 2),
+                "live_conversions": conversions,
+                "live_revenue": round(revenue, 2),
                 "last_synced_at": datetime.now(timezone.utc).isoformat(),
             }
     except Exception as e:
@@ -1025,7 +1050,6 @@ async def _sync_google_insights(project_id: str, campaign_id: str, customer_id: 
               metrics.conversions_value
             FROM campaign
             WHERE campaign.id = {campaign_id}
-              AND segments.date DURING TODAY
         """.replace("{campaign_id}", campaign_id)
 
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -1057,6 +1081,8 @@ async def _sync_google_insights(project_id: str, campaign_id: str, customer_id: 
                 "live_impressions": impressions,
                 "live_clicks": clicks,
                 "live_spend": round(spend, 2),
+                "live_conversions": conversions,
+                "live_revenue": round(revenue, 2),
                 "last_synced_at": datetime.now(timezone.utc).isoformat(),
             }
     except Exception as e:
@@ -1070,17 +1096,14 @@ async def _sync_tiktok_insights(project_id: str, campaign_id: str, advertiser_id
 
     try:
         headers = {"Access-Token": access_token, "Content-Type": "application/json"}
-        from datetime import date
-        today = date.today().isoformat()
         params = {
             "advertiser_id": advertiser_id,
             "service_type": "AUCTION",
             "report_type": "BASIC",
             "data_level": "AUCTION_CAMPAIGN",
-            "dimensions": '["campaign_id","stat_time_day"]',
+            "dimensions": '["campaign_id"]',
             "metrics": '["impressions","clicks","spend","result","result_rate"]',
-            "start_date": today,
-            "end_date": today,
+            "query_lifetime": "true",  # lifetime of the campaign
             "filtering": f'[{{"field_name":"campaign_ids","filter_type":"IN","filter_value":"[\\"{campaign_id}\\"]"}}]',
         }
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -1110,6 +1133,8 @@ async def _sync_tiktok_insights(project_id: str, campaign_id: str, advertiser_id
                 "live_impressions": impressions,
                 "live_clicks": clicks,
                 "live_spend": round(spend, 2),
+                "live_conversions": conversions,
+                "live_revenue": 0.0,
                 "last_synced_at": datetime.now(timezone.utc).isoformat(),
             }
     except Exception as e:

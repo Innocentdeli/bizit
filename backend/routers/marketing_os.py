@@ -45,8 +45,10 @@ class MarketingProjectDB(Base):
     team_roster = Column(Text, default="[]")
     cac_ceiling = Column(Float, default=0.0)
     actual_cac = Column(Float, default=0.0)
-    budget_spent = Column(Float, default=0.0)
-    acquired_count = Column(Integer, default=0)
+    budget_spent = Column(Float, default=0.0)      # measured: see measure_project()
+    acquired_count = Column(Integer, default=0)    # measured: see measure_project()
+    results_json = Column(Text, nullable=True)     # measured breakdown by source
+    results_updated_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -191,6 +193,13 @@ class AdDeploymentDB(Base):
     ends_on = Column(String, nullable=True)                # YYYY-MM-DD; the platform stops the ad then
     target_cac = Column(Float, default=0.0)
     status = Column(String, default="paused")              # paused | test | throttled
+    # Lifetime results reported by the ad platform (never estimated).
+    spend = Column(Float, default=0.0)
+    impressions = Column(Integer, default=0)
+    clicks = Column(Integer, default=0)
+    conversions = Column(Float, default=0.0)
+    revenue = Column(Float, default=0.0)
+    metrics_synced_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -205,6 +214,18 @@ def _ensure_schema_migrations():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE marketing_os_projects ADD COLUMN goal_id VARCHAR"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_marketing_os_projects_goal_id ON marketing_os_projects (goal_id)"))
+
+        for col, col_t in [("results_json", "TEXT"), ("results_updated_at", "TIMESTAMP")]:
+            if col not in project_cols:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE marketing_os_projects ADD COLUMN {col} {col_t}"))
+
+        dep_cols = {c["name"] for c in inspector.get_columns("marketing_os_ad_deployments")}
+        for col, col_t in [("spend", "FLOAT DEFAULT 0.0"), ("impressions", "INTEGER DEFAULT 0"), ("clicks", "INTEGER DEFAULT 0"),
+                           ("conversions", "FLOAT DEFAULT 0.0"), ("revenue", "FLOAT DEFAULT 0.0"), ("metrics_synced_at", "TIMESTAMP")]:
+            if col not in dep_cols:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE marketing_os_ad_deployments ADD COLUMN {col} {col_t}"))
 
         gate_cols = {c["name"] for c in inspector.get_columns("marketing_os_approval_gates")}
         if "gig_id" not in gate_cols:
@@ -629,6 +650,9 @@ def _goal_for_campaign(db: Session, goal_id: str, user_id: str, budget: float, c
 def goal_campaigns(db: Session, goal_id: str) -> Dict[str, Any]:
     """The campaigns under a goal, with totals. Used by the goal view in marketing_network."""
     projects = db.query(MarketingProjectDB).filter(MarketingProjectDB.goal_id == goal_id).order_by(MarketingProjectDB.created_at.asc()).all()
+    for p in projects:
+        measure_project(db, p)
+    db.commit()
     live = [p for p in projects if p.status != "cancelled"]
     return {
         "campaigns": [
@@ -646,6 +670,64 @@ def goal_campaigns(db: Session, goal_id: str) -> Dict[str, Any]:
             "acquired": sum(p.acquired_count or 0 for p in live),
         },
     }
+
+
+# ─── Measurement: a campaign's results come only from real sources ───────────
+#   ads      — lifetime spend / customers / revenue reported by Meta, Google, TikTok
+#   creators — creator sales and work the merchant approved, paid from this campaign's bounties
+#   gigs     — creator gigs the merchant approved
+# Nothing is estimated. budget_spent and acquired_count are rewritten from these.
+
+def measure_project(db: Session, project: "MarketingProjectDB") -> Dict[str, Any]:
+    from routers.marketing_network import BountyConversionDB, CampaignBountyDB
+
+    deps = db.query(AdDeploymentDB).filter(AdDeploymentDB.project_id == project.id).all()
+    ad_spend = sum(d.spend or 0.0 for d in deps)
+    ad_customers = sum(d.conversions or 0.0 for d in deps)
+    ad_revenue = sum(d.revenue or 0.0 for d in deps)
+    synced = [d.metrics_synced_at for d in deps if d.metrics_synced_at]
+
+    gigs = db.query(WorkOrderGigDB).filter(
+        WorkOrderGigDB.project_id == project.id, WorkOrderGigDB.status.in_(FINAL_GIG_STATUSES)).all()
+    gig_spend = sum(g.budget or 0.0 for g in gigs)
+
+    bounty_ids = [b.id for b in db.query(CampaignBountyDB.id).filter(CampaignBountyDB.project_id == project.id).all()]
+    released = db.query(BountyConversionDB).filter(
+        BountyConversionDB.bounty_id.in_(bounty_ids), BountyConversionDB.status == "released").all() if bounty_ids else []
+    creator_spend = sum(c.payout_amount or 0.0 for c in released)
+    creator_customers = sum(1 for c in released if (c.sale_amount or 0) > 0)
+    creator_revenue = sum(c.sale_amount or 0.0 for c in released)
+
+    spent = round(ad_spend + gig_spend + creator_spend, 2)
+    customers = int(round(ad_customers)) + creator_customers
+    results = {
+        "spent": {"ads": round(ad_spend, 2), "creators": round(creator_spend, 2), "gigs": round(gig_spend, 2), "total": spent},
+        "customers": {"ads": int(round(ad_customers)), "creators": creator_customers, "total": customers},
+        "revenue": {"ads": round(ad_revenue, 2), "creators": round(creator_revenue, 2), "total": round(ad_revenue + creator_revenue, 2)},
+        "cost_per_customer": round(spent / customers, 2) if customers else None,
+        "ads_updated_at": max(synced).isoformat() if synced else None,
+        "ads_running": len(deps),
+    }
+
+    encoded = json.dumps(results, sort_keys=True)
+    if encoded != project.results_json:
+        project.results_json = encoded
+        project.results_updated_at = datetime.utcnow()
+        project.budget_spent = spent
+        project.acquired_count = customers
+        project.actual_cac = results["cost_per_customer"] or 0.0
+    return results
+
+
+def spend_outside_ads(results: Dict[str, Any]) -> float:
+    """What the campaign has spent that isn't covered by an ad approval (those count as promised instead)."""
+    return round(results["spent"]["creators"] + results["spent"]["gigs"], 2)
+
+
+def _progress_pct(project: "MarketingProjectDB", results: Dict[str, Any]) -> float:
+    if project.objective_type == "revenue" and (project.target_revenue or 0) > 0:
+        return round(min(100.0, results["revenue"]["total"] / project.target_revenue * 100), 1)
+    return round(min(100.0, (project.acquired_count or 0) / max(1, project.target_count or 0) * 100), 1)
 
 
 def _goal_summary(db: Session, goal_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -796,9 +878,12 @@ async def get_user_projects(user_id: str, db: Session = Depends(get_db)):
         gates = db.query(ApprovalGateDB).filter(ApprovalGateDB.project_id == p.id).all()
         gigs = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.project_id == p.id).all()
         pending_gates = [g for g in gates if g.status == "pending_merchant"]
+        results = measure_project(db, p)
         res.append({
             "id": p.id,
             "goal": _goal_summary(db, p.goal_id),
+            "results": results,
+            "progress_pct": _progress_pct(p, results),
             "title": p.title,
             "objective_type": p.objective_type,
             "target_revenue": p.target_revenue,
@@ -817,6 +902,7 @@ async def get_user_projects(user_id: str, db: Session = Depends(get_db)):
             "gigs_count": len(gigs),
             "created_at": p.created_at.isoformat() if p.created_at else None,
         })
+    db.commit()
     return {"projects": res}
 
 @router.get("/project/{project_id}", dependencies=[Depends(require_internal_caller)])
@@ -840,11 +926,14 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
     except Exception:
         roster = []
 
-    progress_pct = round(min(100.0, (project.acquired_count / max(1, project.target_count)) * 100), 1)
+    results = measure_project(db, project)
+    db.commit()
+    progress_pct = _progress_pct(project, results)
 
     return {
         "id": project.id,
         "goal": _goal_summary(db, project.goal_id),
+        "results": results,
         "title": project.title,
         "objective_type": project.objective_type,
         "target_revenue": project.target_revenue,
@@ -1012,7 +1101,8 @@ async def request_ad_launch(project_id: str, req: AdLaunchRequest, db: Session =
         raise HTTPException(status_code=400, detail="This campaign has been cancelled.")
 
     amount = round(req.daily_budget * req.days, 2)
-    left = round((project.budget_total or 0.0) - (project.budget_spent or 0.0) - ad_budget_committed(db, project_id), 2)
+    results = measure_project(db, project)
+    left = round((project.budget_total or 0.0) - spend_outside_ads(results) - ad_budget_committed(db, project_id), 2)
     if amount > left:
         cur = project.budget_currency or "NGN"
         raise HTTPException(

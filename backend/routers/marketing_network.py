@@ -294,6 +294,12 @@ def _discover_opportunities(goal: MarketGoalDB, db: Session):
     return sorted(opps, key=lambda x: x.match_score, reverse=True)
 
 def _goal_to_dict(g: MarketGoalDB, db: Session, include_related=True):
+    from routers.marketing_os import goal_campaigns  # lazy: marketing_os imports this module lazily too
+    camp = goal_campaigns(db, g.id)
+    totals = camp["campaign_totals"]
+    # Progress counts what was recorded on the goal itself plus what its campaigns measured.
+    acquired = (g.acquired_count or 0) + totals["acquired"]
+    spent = (g.budget_spent or 0) + totals["budget_spent"]
     d = {
         "id": g.id, "userId": g.user_id, "title": g.title,
         "goalType": g.goal_type, "targetValue": g.target_value,
@@ -301,10 +307,10 @@ def _goal_to_dict(g: MarketGoalDB, db: Session, include_related=True):
         "budgetCurrency": g.budget_currency, "targetAudience": g.target_audience,
         "businessCategory": g.business_category, "deadline": g.deadline,
         "status": g.status, "cacCeiling": g.cac_ceiling,
-        "acquiredCount": g.acquired_count, "budgetSpent": g.budget_spent,
+        "acquiredCount": acquired, "budgetSpent": round(spent, 2),
         "createdAt": g.created_at.isoformat() if g.created_at else None,
-        "progress_pct": round((g.acquired_count / g.target_value) * 100, 1) if g.target_value else 0,
-        "budget_remaining": g.budget_total - g.budget_spent,
+        "progress_pct": round(min(100.0, (acquired / g.target_value) * 100), 1) if g.target_value else 0,
+        "budget_remaining": round(g.budget_total - spent, 2),
     }
     # cac_status
     allocations = db.query(GoalAllocationDB).filter(GoalAllocationDB.goal_id == g.id).all()
@@ -320,8 +326,7 @@ def _goal_to_dict(g: MarketGoalDB, db: Session, include_related=True):
             d["cac_status"] = "critical"
     else:
         d["cac_status"] = "healthy"
-    from routers.marketing_os import goal_campaigns  # lazy: marketing_os imports this module lazily too
-    d.update(goal_campaigns(db, g.id))
+    d.update(camp)
     d["budget_unassigned"] = round(max(0.0, (g.budget_total or 0.0) - d["campaign_totals"]["budget_committed"]), 2)
     if include_related:
         d["allocations"] = [_alloc_to_dict(a) for a in allocations]
