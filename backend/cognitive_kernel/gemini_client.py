@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 # One place for the model choice. Google retires model names (gemini-2.5-flash now returns 404
 # "no longer available"), so the default and its fallbacks are configurable without a code change.
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-FALLBACK_MODELS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash").split(",") if m.strip()]
+FALLBACK_MODELS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.1-flash-lite").split(",") if m.strip()]
 # Statuses where another model may still answer: retired/unknown model, rate limit, overload.
 _TRY_NEXT = {404, 429, 500, 502, 503, 504}
 
