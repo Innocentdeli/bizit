@@ -94,3 +94,31 @@ def test_link_and_unlink_an_existing_campaign(db_session):
     assert e.value.status_code == 404
     assert link(None)["goal"] is None
     assert get_goal(goal["id"], requester_user_id=user, db=db_session)["campaign_totals"]["count"] == 0
+
+
+def test_goal_channels_are_owner_only_and_within_budget(db_session):
+    from routers.marketing_network import (AllocateRequest, ReallocateAction, ReallocateRequest,
+                                           allocate_channel, reallocate)
+    user = _user()
+    goal = _goal(db_session, user, budget=100000.0)
+
+    with pytest.raises(HTTPException) as e:
+        allocate_channel(goal["id"], AllocateRequest(requester_user_id="someone_else", channel_type="meta",
+                                                     channel_name="Meta", budget_allocated=1000), db_session)
+    assert e.value.status_code == 404
+
+    a = allocate_channel(goal["id"], AllocateRequest(requester_user_id=user, channel_type="meta",
+                                                     channel_name="Meta", budget_allocated=60000), db_session)["allocation"]
+    with pytest.raises(HTTPException) as e:
+        allocate_channel(goal["id"], AllocateRequest(requester_user_id=user, channel_type="tiktok",
+                                                     channel_name="TikTok", budget_allocated=50000), db_session)
+    assert e.value.status_code == 400
+
+    with pytest.raises(HTTPException) as e:
+        reallocate(goal["id"], ReallocateRequest(requester_user_id="someone_else", actions=[
+            ReallocateAction(allocation_id=a["id"], action="scale", new_budget=90000)]), db_session)
+    assert e.value.status_code == 404
+    with pytest.raises(HTTPException) as e:
+        reallocate(goal["id"], ReallocateRequest(requester_user_id=user, actions=[
+            ReallocateAction(allocation_id=a["id"], action="scale", new_budget=120000)]), db_session)
+    assert e.value.status_code == 400

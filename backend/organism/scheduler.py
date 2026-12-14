@@ -124,15 +124,15 @@ def start_organism():
         replace_existing=True,
     )
 
-    # ── Trustless Escrow Arbiter: scan & auto-release expired 72h conversions every 15 min ──
+    # ── Review reminders: nudge merchants about work waiting more than 72h (never pays) ──
     def _run_escrow_auto_release_cycle():
         from database.database import SessionLocal
         from routers.marketing_network import process_auto_releases
         db = SessionLocal()
         try:
             res = process_auto_releases(db)
-            if res.get("processed", 0) > 0:
-                logger.info(f"🛡️ [ESCROW ARBITER] Auto-released {res['processed']} conversions (₦{res['total_amount_released']:,.0f})")
+            if res.get("reminded", 0) > 0:
+                logger.info(f"[REVIEW REMINDERS] Reminded merchants about {res['reminded']} waiting submissions")
         except Exception as e:
             logger.warning(f"[ESCROW ARBITER] Cycle error: {e}")
         finally:
@@ -142,7 +142,7 @@ def start_organism():
         _run_escrow_auto_release_cycle,
         trigger=IntervalTrigger(minutes=15),
         id="escrow_auto_release_cycle",
-        name="Trustless Escrow 72h Arbiter",
+        name="Review reminders (72h)",
         replace_existing=True,
     )
 

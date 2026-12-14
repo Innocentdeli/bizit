@@ -2169,8 +2169,8 @@ async def withdraw_creator_earnings(talent_id: str, req: CreatorWithdrawRequest,
 @router.post("/gig/{gig_id}/appeal", dependencies=[Depends(require_internal_caller)])
 async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session = Depends(get_db)):
     """
-    Tier 6: Creator appeals a rejected or revision-requested deliverable.
-    Invokes Sovereign Gemini AI Arbitrator for an objective, binding verdict.
+    Creator appeals a deliverable that was sent back. An AI review gives a verdict;
+    if it sides with the creator, the merchant gets an approval to decide again.
     """
     gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).with_for_update().first()
     if not gig:
@@ -2194,8 +2194,21 @@ async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session
     gig.arbitration_verdict = json.dumps(verdict)
 
     if decision == "overrule_merchant":
-        _clear_gig_for_payout(db, gig)
+        # The AI can't approve payment for the merchant. Its verdict puts the work back
+        # in the merchant's approvals; they decide. One appeal per piece of work.
+        gig.status = "ai_approved"
         gig.dispute_status = "arbitrated_approved"
+        db.add(ApprovalGateDB(
+            project_id=gig.project_id, user_id=gig.user_id,
+            title=f"Look again: {gig.title}",
+            action_type="approve_gig_payout", gig_id=gig.id,
+            description=(
+                f"The creator appealed your request for changes, and the review found the work meets the brief: "
+                f"{(verdict.get('verdict_summary') or verdict.get('rationale') or '').strip()[:300]} "
+                f"Approving pays the creator."
+            ).replace("brief:  Approving", "brief. Approving"),
+            cost_amount=gig.budget, risk_level="low", status="pending_merchant",
+        ))
     elif decision == "uphold_rejection":
         gig.dispute_status = "arbitrated_upheld"
     else:

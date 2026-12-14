@@ -1,7 +1,7 @@
 """
 Sale attribution from store webhooks (/network/conversions/ingest): only the bounty owner's
-webhook can attribute, each order counts once, nothing is paid until approval or the 72h
-auto-release, and an underfunded bounty never auto-pays.
+webhook can attribute, each order counts once, and nothing is paid until the merchant
+approves it. After 72 hours the merchant is reminded, once; nothing pays by itself.
 """
 import uuid
 from datetime import datetime, timedelta
@@ -58,7 +58,7 @@ def test_records_pending_sale_without_paying(db_session):
     conv = db_session.get(BountyConversionDB, r["conversion_id"])
     assert conv.platform_fee == 0.0  # creator gets 100%; fee was paid on top at deposit
     assert conv.customer_identifier.startswith("sha256:") and "example" not in conv.customer_identifier
-    assert conv.auto_release_at > datetime.utcnow() + timedelta(hours=71)
+    assert conv.auto_release_at is None  # never paid automatically
     db_session.refresh(b)
     assert b.escrow_remaining == 10000.0  # nothing deducted until release
     assert _wallet_balance(db_session, "creator_1") == before
@@ -113,19 +113,24 @@ def test_pending_sales_reserve_escrow_and_underfunded_sales_never_auto_pay(db_se
     assert third["status"] == "insufficient_escrow" and third["auto_release_at"] is None
 
 
-def test_auto_release_pays_once_after_72h(db_session):
+def test_after_72h_the_merchant_is_reminded_once_and_nothing_pays(db_session):
+    from routers.marketing_network import NetworkNotificationDB as NotificationDB
     b, c = _bounty(db_session)
     r = _ingest(db_session, c.tracking_code, order="late")
     conv = db_session.get(BountyConversionDB, r["conversion_id"])
-    conv.auto_release_at = datetime.utcnow() - timedelta(minutes=1)
+    conv.created_at = datetime.utcnow() - timedelta(hours=73)
+    conv.auto_release_at = datetime.utcnow() - timedelta(minutes=1)  # an older row scheduled the old way
     db_session.commit()
     before = _wallet_balance(db_session, "creator_1")
 
-    process_auto_releases(db_session)
-    process_auto_releases(db_session)
+    first = process_auto_releases(db_session)
+    second = process_auto_releases(db_session)
 
     db_session.refresh(conv)
     db_session.refresh(b)
-    assert conv.status == "released"
-    assert _wallet_balance(db_session, "creator_1") == before + 2500.0
-    assert b.escrow_remaining == 7500.0
+    assert conv.status == "pending_escrow" and conv.auto_release_at is None and conv.review_reminded_at
+    assert _wallet_balance(db_session, "creator_1") == before
+    assert b.escrow_remaining == 10000.0
+    assert first["reminded"] >= 1 and second["reminded"] == 0
+    assert db_session.query(NotificationDB).filter(
+        NotificationDB.user_id == "merchant_1", NotificationDB.title == "Work waiting for your review").count() >= 1

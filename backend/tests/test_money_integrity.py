@@ -23,9 +23,11 @@ from routers.marketing_network import (
     DistributorWalletDB,
     RecordConversionRequest,
     RequesterOnly,
+    ReviewConversionRequest,
     SubmitProofRequest,
     process_auto_releases,
     record_conversion,
+    review_conversion,
     submit_conversion_proof,
     sync_conversion_views,
 )
@@ -96,22 +98,26 @@ def test_unchecked_work_waits_for_the_merchant(db_session, monkeypatch):
     assert r["status"] == "pending_escrow" and r["auto_release_at"] is None
 
 
-def test_checked_work_releases_after_72h(db_session, monkeypatch):
-    _, c = _bounty(db_session)
-    audit = {"score": 80, "recommendation": "approve", "summary": ""}
+def test_checked_work_still_waits_for_the_merchant(db_session, monkeypatch):
+    creator = f"creator_{uuid.uuid4().hex[:6]}"
+    _, c = _bounty(db_session, marketer=creator)
+    mn._get_or_create_reputation(creator, db_session).auto_approval_eligible = True  # top-tier creator
+    db_session.commit()
+    audit = {"score": 99, "recommendation": "approve", "summary": ""}
     r = _proof(db_session, c, f"https://x.example/{uuid.uuid4().hex}", monkeypatch, audit=audit)
-    assert r["auto_release_at"] is not None
+    assert r["status"] == "pending_escrow" and r["auto_approved"] is False and r["auto_release_at"] is None
+    assert _balance(db_session, creator) == 0.0
 
 
 def test_stake_is_returned_without_a_bonus(db_session):
     creator = f"creator_{uuid.uuid4().hex[:6]}"
     b, c = _bounty(db_session, marketer=creator)
     c.stake_locked, c.stake_status = 1000.0, "locked"
-    db_session.add(BountyConversionDB(bounty_id=b.id, claim_id=c.id, customer_identifier="x", sale_amount=0.0,
-                                      payout_amount=2000.0, platform_fee=0.0, status="pending_escrow",
-                                      auto_release_at=datetime.utcnow() - timedelta(minutes=1)))
+    conv = BountyConversionDB(bounty_id=b.id, claim_id=c.id, customer_identifier="x", sale_amount=0.0,
+                              payout_amount=2000.0, platform_fee=0.0, status="pending_escrow")
+    db_session.add(conv)
     db_session.commit()
-    process_auto_releases(db_session)
+    review_conversion(conv.id, ReviewConversionRequest(requester_user_id="merchant_m", action="approve"), db_session)
     assert _balance(db_session, creator) == 3000.0  # 2,000 payout + 1,000 stake back, no +20%
 
 

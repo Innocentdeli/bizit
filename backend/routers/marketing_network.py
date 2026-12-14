@@ -360,11 +360,13 @@ class GoalCreate(BaseModel):
     deadline:          str
 
 class AllocateRequest(BaseModel):
+    requester_user_id: str
     channel_type:     str
     channel_name:     str
     budget_allocated: float
 
 class MetricRequest(BaseModel):
+    requester_user_id: str
     allocation_id: Optional[str] = None
     channel_type:  str
     spend:         float = 0
@@ -379,6 +381,7 @@ class ReallocateAction(BaseModel):
     new_budget:    Optional[float] = None
 
 class ReallocateRequest(BaseModel):
+    requester_user_id: str
     actions: List[ReallocateAction]
 
 class MarketerCreate(BaseModel):
@@ -483,11 +486,20 @@ def get_goal(goal_id: str, requester_user_id: str = Query(...), db: Session = De
         raise HTTPException(status_code=404, detail="Goal not found")
     return _goal_to_dict(g, db, include_related=True)
 
-@router.post("/goal/{goal_id}/allocate")
+def _goal_allocated(db: Session, goal_id: str, exclude_id: Optional[str] = None) -> float:
+    q = db.query(GoalAllocationDB).filter(GoalAllocationDB.goal_id == goal_id, GoalAllocationDB.status != "paused")
+    return sum(a.budget_allocated or 0.0 for a in q.all() if a.id != exclude_id)
+
+
+@router.post("/goal/{goal_id}/allocate", dependencies=[Depends(require_internal_caller)])
 def allocate_channel(goal_id: str, req: AllocateRequest, db: Session = Depends(get_db)):
-    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
-    if not g:
+    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).with_for_update().first()
+    if not g or g.user_id != req.requester_user_id:
         raise HTTPException(status_code=404, detail="Goal not found")
+    if req.budget_allocated <= 0:
+        raise HTTPException(status_code=400, detail="The amount must be more than zero.")
+    if _goal_allocated(db, goal_id) + req.budget_allocated > (g.budget_total or 0.0) + 0.005:
+        raise HTTPException(status_code=400, detail="That's more than this goal's budget has left.")
     alloc = GoalAllocationDB(
         id=str(uuid.uuid4()), goal_id=goal_id,
         channel_type=req.channel_type, channel_name=req.channel_name,
@@ -498,11 +510,14 @@ def allocate_channel(goal_id: str, req: AllocateRequest, db: Session = Depends(g
     db.refresh(alloc)
     return {"allocation": _alloc_to_dict(alloc)}
 
-@router.post("/goal/{goal_id}/record-metric")
+@router.post("/goal/{goal_id}/record-metric", dependencies=[Depends(require_internal_caller)])
 def record_metric(goal_id: str, req: MetricRequest, db: Session = Depends(get_db)):
     g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).first()
-    if not g:
+    if not g or g.user_id != req.requester_user_id:
         raise HTTPException(status_code=404, detail="Goal not found")
+    if req.allocation_id and not db.query(GoalAllocationDB).filter(
+            GoalAllocationDB.id == req.allocation_id, GoalAllocationDB.goal_id == goal_id).first():
+        raise HTTPException(status_code=404, detail="Channel not found")
     cac = (req.spend / req.conversions) if req.conversions > 0 else 0
     metric = GoalMetricDB(
         id=str(uuid.uuid4()), goal_id=goal_id,
@@ -564,17 +579,23 @@ def reallocation_signals(goal_id: str, requester_user_id: str = Query(...), db: 
             })
     return {"signals": signals, "goal_id": goal_id}
 
-@router.post("/goal/{goal_id}/reallocate")
+@router.post("/goal/{goal_id}/reallocate", dependencies=[Depends(require_internal_caller)])
 def reallocate(goal_id: str, req: ReallocateRequest, db: Session = Depends(get_db)):
+    g = db.query(MarketGoalDB).filter(MarketGoalDB.id == goal_id).with_for_update().first()
+    if not g or g.user_id != req.requester_user_id:
+        raise HTTPException(status_code=404, detail="Goal not found")
     for action in req.actions:
-        alloc = db.query(GoalAllocationDB).filter(GoalAllocationDB.id == action.allocation_id).first()
+        # Only this goal's channels can be changed.
+        alloc = db.query(GoalAllocationDB).filter(
+            GoalAllocationDB.id == action.allocation_id, GoalAllocationDB.goal_id == goal_id).first()
         if not alloc:
             continue
         if action.action == "pause":
             alloc.status = "paused"
-        elif action.action == "scale" and action.new_budget:
-            alloc.budget_allocated = action.new_budget
-        elif action.action == "adjust" and action.new_budget:
+        elif action.action in ("scale", "adjust") and action.new_budget:
+            if action.new_budget < 0 or _goal_allocated(db, goal_id, exclude_id=alloc.id) + action.new_budget > (g.budget_total or 0.0) + 0.005:
+                db.rollback()
+                raise HTTPException(status_code=400, detail="That's more than this goal's budget has left.")
             alloc.budget_allocated = action.new_budget
     db.commit()
     return {"ok": True, "applied": len(req.actions)}
@@ -598,8 +619,9 @@ def accept_opportunity(opportunity_id: str, requester_user_id: str = Query(...),
     if opp.status == "accepted":
         raise HTTPException(status_code=409, detail="This opportunity was already accepted.")
     opp.status = "accepted"
-    # Create allocation from opportunity
-    default_budget = round(g.budget_total * 0.15, 0) if g else 0
+    # Create allocation from opportunity: 15% of the goal, never more than what's left.
+    left = max(0.0, (g.budget_total or 0.0) - _goal_allocated(db, g.id))
+    default_budget = min(round((g.budget_total or 0.0) * 0.15, 0), round(left, 2))
     alloc = GoalAllocationDB(
         id=str(uuid.uuid4()), goal_id=opp.goal_id,
         channel_type=opp.channel_type, channel_name=opp.channel_name,
@@ -1375,7 +1397,8 @@ class BountyConversionDB(Base):
     dispute_status        = Column(String, default="none") # none | disputed | arbitrated_approved | arbitrated_upheld
     dispute_reason        = Column(Text, nullable=True)
     arbitration_verdict   = Column(Text, nullable=True)
-    auto_release_at       = Column(DateTime, nullable=True) # 72-Hour autonomous trustless release
+    auto_release_at       = Column(DateTime, nullable=True) # legacy: work is never paid without the merchant's approval
+    review_reminded_at    = Column(DateTime, nullable=True) # merchant reminded once that this is waiting
     proof_hash            = Column(String, nullable=True) # SHA-256 cryptographic attestation hash
     order_reference       = Column(String, nullable=True) # store order id; unique per bounty (ingest idempotency)
     created_at            = Column(DateTime, default=datetime.utcnow)
@@ -1508,6 +1531,7 @@ def _ensure_bounty_columns():
             ("dispute_reason", "TEXT"),
             ("arbitration_verdict", "TEXT"),
             ("auto_release_at", "TIMESTAMP"),
+            ("review_reminded_at", "TIMESTAMP"),
             ("proof_hash", "VARCHAR"),
             ("order_reference", "VARCHAR"),
         ]:
@@ -2547,7 +2571,7 @@ def ingest_conversion(req: IngestConversionRequest, db: Session = Depends(get_db
         platform_fee=0.0,
         verification_method=f"store_webhook:{(req.platform or 'unknown')[:40]}",
         status="pending_escrow" if funded else "insufficient_escrow",
-        auto_release_at=now + timedelta(hours=SALE_REVIEW_WINDOW_HOURS) if funded else None,
+        auto_release_at=None,  # paid only when the merchant approves it
         order_reference=order_ref,
     )
     db.add(conv)
@@ -2569,12 +2593,12 @@ def ingest_conversion(req: IngestConversionRequest, db: Session = Depends(get_db
         _create_notification(
             db=db, user_id=bounty.user_id, role="merchant", notif_type="needs_review",
             title="New sale from a creator",
-            message=f"A creator's link brought a sale for '{bounty.title}'. {symbol}{payout:,.2f} will be paid to them in 72 hours unless you reject it.",
+            message=f"A creator's link brought a sale for '{bounty.title}'. Approve it to pay them {symbol}{payout:,.2f}, or reject it.",
         )
         _create_notification(
             db=db, user_id=claim.marketer_id, role="distributor", notif_type="info",
             title="Sale recorded",
-            message=f"Your link brought a sale for '{bounty.title}'. {symbol}{payout:,.2f} is waiting for the merchant's approval (automatic after 72 hours).",
+            message=f"Your link brought a sale for '{bounty.title}'. {symbol}{payout:,.2f} is waiting for the merchant's approval.",
         )
     else:
         _create_notification(
@@ -2634,17 +2658,11 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
 
     platform_fee = 0.0  # charged on top at deposit; the creator keeps the whole payout
 
-    # Check Contributor Reputation & VIP Auto-Approval
-    rep = _get_or_create_reputation(claim.marketer_id, db)
-    auto_approved = (rep.auto_approval_eligible and score is not None and score >= 92
-                     and audit.get("recommendation") == "approve" and bounty.escrow_remaining >= payout)
-
-    conv_status = "released" if auto_approved else "pending_escrow"
-    released_at = datetime.utcnow() if auto_approved else None
-    # Unreviewed work is only released automatically when an automatic check actually
-    # ran and recommended it; otherwise it waits for the merchant.
-    check_passed = score is not None and audit.get("recommendation") == "approve"
-    auto_release_at = (datetime.utcnow() + timedelta(hours=72)) if (not auto_approved and check_passed) else None
+    # The automatic check only advises. Money moves when the merchant approves.
+    auto_approved = False
+    conv_status = "pending_escrow"
+    released_at = None
+    auto_release_at = None
 
     # Cryptographic Proof-of-Growth SHA-256 Attestation
     proof_hash = "0x" + hashlib.sha256(
@@ -2670,102 +2688,41 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
     )
     db.add(conv)
 
-    if auto_approved:
-        # Deduct escrow and credit wallet immediately
-        bounty.escrow_remaining = max(0.0, bounty.escrow_remaining - payout)
-        if bounty.escrow_remaining <= 0:
-            bounty.status = "exhausted"
-        wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == claim.marketer_id).first()
-        if not wallet:
-            wallet = DistributorWalletDB(user_id=claim.marketer_id, cleared_balance=payout, pending_balance=0.0)
-            db.add(wallet)
-        else:
-            wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
+    # Standard review queue: the merchant approves or rejects every payment.
+    check = f" The automatic check scored it {score}/100." if score is not None else ""
+    merchant_msg = f"New work submitted for '{bounty.title}'.{check} Please review it to approve or reject the payment."
+    creator_msg = f"Your work for '{bounty.title}' was submitted and is waiting for the merchant's review."
+    _create_notification(
+        db=db,
+        user_id=bounty.user_id,
+        title="New work to review",
+        message=merchant_msg,
+        notif_type="proof_submitted",
+        role="merchant",
+    )
+    _create_notification(
+        db=db,
+        user_id=claim.marketer_id,
+        title="Work submitted",
+        message=creator_msg,
+        notif_type="info",
+        role="distributor",
+    )
 
-        # Return the stake collateral
-        if claim and claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "locked":
-            refund_amount = round(claim.stake_locked, 2)  # principal only; no yield is funded
-            wallet.cleared_balance = (wallet.cleared_balance or 0.0) + refund_amount
-            claim.stake_status = "refunded"
-            _create_notification(
-                db=db,
-                user_id=claim.marketer_id,
-                title="Commitment stake returned",
-                message=f"Your ₦{refund_amount:,.0f} commitment stake for '{bounty.title}' is back in your wallet.",
-                notif_type="payout_received",
-                role="distributor"
-            )
-
-        _update_reputation_on_review(claim.marketer_id, approved=True, ai_score=score, db=db)
-        _create_notification(
-            db=db,
-            user_id=claim.marketer_id,
-            title="Diamond VIP Auto-Approved!",
-            message=f"₦{payout:,.0f} released instantly to your wallet for '{bounty.title}' (AI Audit: {score}/100).",
-            notif_type="payout_received",
-            role="distributor",
-        )
-        _create_notification(
-            db=db,
-            user_id=bounty.user_id,
-            title="VIP Proof Auto-Verified",
-            message=f"Diamond VIP contributor @{req.customer_identifier} submitted verified proof for '{bounty.title}' (Score: {score}/100). Escrow released.",
-            notif_type="audit_passed",
-            role="merchant",
-        )
-
-        # Tier 5: Dispatch Enterprise Webhook
-        _dispatch_enterprise_webhook(
-            event_type="p0_bug_verified" if bounty.category == "software" else "bounty_approved",
-            bounty=bounty,
-            payload={
-                "contributor": req.customer_identifier,
-                "proof_url": proof_url,
-                "ai_score": score,
-                "payout": payout,
-                "device_notes": req.submission_notes,
-                "proof_hash": proof_hash,
-            }
-        )
-    else:
-        # Standard review queue. Released automatically after 72h only if the automatic check passed.
-        if auto_release_at:
-            merchant_msg = f"New work submitted for '{bounty.title}'. It will be paid automatically in 72 hours unless you reject it."
-            creator_msg = f"Your work for '{bounty.title}' was submitted. It will be paid in 72 hours unless the merchant rejects it."
-        else:
-            merchant_msg = f"New work submitted for '{bounty.title}'. Please review it to approve or reject the payment."
-            creator_msg = f"Your work for '{bounty.title}' was submitted and is waiting for the merchant's review."
-        _create_notification(
-            db=db,
-            user_id=bounty.user_id,
-            title="New work to review",
-            message=merchant_msg,
-            notif_type="proof_submitted",
-            role="merchant",
-        )
-        _create_notification(
-            db=db,
-            user_id=claim.marketer_id,
-            title="Work submitted",
-            message=creator_msg,
-            notif_type="audit_passed" if auto_release_at else "info",
-            role="distributor",
-        )
-
-        # Tier 5: Dispatch Enterprise Webhook
-        _dispatch_enterprise_webhook(
-            event_type="proof_submitted",
-            bounty=bounty,
-            payload={
-                "contributor": req.customer_identifier,
-                "proof_url": proof_url,
-                "ai_score": score,
-                "notes": req.submission_notes,
-                "payout": payout,
-                "auto_release_at": auto_release_at.isoformat() if auto_release_at else None,
-                "proof_hash": proof_hash,
-            }
-        )
+    # Tier 5: Dispatch Enterprise Webhook
+    _dispatch_enterprise_webhook(
+        event_type="proof_submitted",
+        bounty=bounty,
+        payload={
+            "contributor": req.customer_identifier,
+            "proof_url": proof_url,
+            "ai_score": score,
+            "notes": req.submission_notes,
+            "payout": payout,
+            "auto_release_at": auto_release_at.isoformat() if auto_release_at else None,
+            "proof_hash": proof_hash,
+        }
+    )
 
     db.commit()
     db.refresh(conv)
@@ -2781,9 +2738,7 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
         "auto_approved": auto_approved,
         "auto_release_at": auto_release_at.isoformat() if auto_release_at else None,
         "proof_hash": proof_hash,
-        "message": ("Approved and paid." if auto_approved
-                    else "Submitted. You'll be paid in 72 hours unless the merchant rejects it." if auto_release_at
-                    else "Submitted. Waiting for the merchant's review."),
+        "message": "Submitted. Waiting for the merchant's review.",
     }
 
 # ── Endpoints: Trustless Escrow Deposit & Auto-Release Engine ─────────────────
@@ -2851,88 +2806,48 @@ def record_escrow_deposit(req: EscrowDepositRequest, db: Session = Depends(get_d
     return {"ok": True, "credited": True, "reference": req.reference, "bounty_id": bounty.id,
             "bounty_escrow_remaining": bounty.escrow_remaining}
 
+REVIEW_REMINDER_HOURS = 72
+
+
 @router.post("/escrow/auto-release/process", dependencies=[Depends(require_internal_caller)])
 def process_auto_releases(db: Session = Depends(get_db)):
     """
-    Autonomous Trustless Escrow Arbiter:
-    Scans for conversions pending review that have exceeded the 72-hour window without merchant dispute.
-    Automatically transitions them to 'released', debits bounty escrow, credits contributor wallet,
-    and logs immutable proof.
+    Work and sales are never paid without the merchant's approval. This job only
+    reminds the merchant, once, about anything waiting longer than 72 hours, and
+    tells the creator it's still waiting. (It used to release payments by itself.)
     """
     now = datetime.utcnow()
-    # Locked (skipping rows a merchant is reviewing right now), so a conversion can't be released
-    # by both this worker and a manual approval.
-    expired = db.query(BountyConversionDB).filter(
+    cutoff = now - timedelta(hours=REVIEW_REMINDER_HOURS)
+    waiting = db.query(BountyConversionDB).filter(
         BountyConversionDB.status == "pending_escrow",
-        BountyConversionDB.auto_release_at <= now,
-        BountyConversionDB.dispute_status.in_(["none", None, ""])
+        BountyConversionDB.created_at <= cutoff,
+        BountyConversionDB.review_reminded_at.is_(None),
     ).with_for_update(skip_locked=True).all()
 
-    released_count = 0
-    total_amount_released = 0.0
-
-    for conv in expired:
+    reminded = 0
+    for conv in waiting:
+        conv.review_reminded_at = now
+        conv.auto_release_at = None  # older rows were scheduled to pay automatically; they no longer are
         bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == conv.bounty_id).first()
         claim = db.query(BountyClaimDB).filter(BountyClaimDB.id == conv.claim_id).first()
-        if not bounty or not claim:
+        if not bounty:
             continue
-
-        payout = conv.payout_amount or bounty.payout_amount
-        if bounty.escrow_remaining < payout:
-            continue
-
-        # Deduct escrow
-        bounty.escrow_remaining = max(0.0, bounty.escrow_remaining - payout)
-        if bounty.escrow_remaining <= 0:
-            bounty.status = "exhausted"
-
-        # Mark released
-        conv.status = "released"
-        conv.released_at = now
-        conv.review_notes = "Auto-released via 72-hour Trustless Escrow Guarantee (No merchant dispute opened)."
-
-        # Credit wallet
-        wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == claim.marketer_id).first()
-        if not wallet:
-            wallet = DistributorWalletDB(user_id=claim.marketer_id, cleared_balance=payout, pending_balance=0.0)
-            db.add(wallet)
-        else:
-            wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
-
-        # If stake locked, return it
-        if claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "locked":
-            refund_amount = round(claim.stake_locked, 2)  # principal only; no yield is funded
-            wallet.cleared_balance = (wallet.cleared_balance or 0.0) + refund_amount
-            claim.stake_status = "refunded"
-
+        amount = conv.payout_amount or bounty.payout_amount or 0.0
         _create_notification(
-            db=db,
-            user_id=claim.marketer_id,
-            title="🛡️ Escrow Auto-Released (72h Guarantee)",
-            message=f"₦{payout:,.0f} released automatically to your cleared balance for '{bounty.title}' after 72h review window expired.",
-            notif_type="payout_received",
-            role="distributor"
+            db=db, user_id=bounty.user_id, role="merchant", notif_type="needs_review",
+            title="Work waiting for your review",
+            message=f"A creator has been waiting more than 3 days for ₦{amount:,.0f} on '{bounty.title}'. Please approve or reject it.",
         )
-
-        _create_notification(
-            db=db,
-            user_id=bounty.user_id,
-            title="Escrow Auto-Released to Contributor",
-            message=f"₦{payout:,.0f} for deliverable on '{bounty.title}' was automatically disbursed after the 72-hour review period.",
-            notif_type="audit_passed",
-            role="merchant"
-        )
-
-        released_count += 1
-        total_amount_released += payout
+        if claim:
+            _create_notification(
+                db=db, user_id=claim.marketer_id, role="distributor", notif_type="info",
+                title="Still waiting for review",
+                message=f"Your submission for '{bounty.title}' is still waiting for the merchant. We've reminded them.",
+            )
+        reminded += 1
 
     db.commit()
-    return {
-        "ok": True,
-        "processed": released_count,
-        "total_amount_released": total_amount_released,
-        "timestamp": now.isoformat()
-    }
+    return {"ok": True, "processed": 0, "reminded": reminded, "total_amount_released": 0.0, "timestamp": now.isoformat()}
 
 @router.get("/verify/{proof_hash}")
 def verify_proof_attestation(proof_hash: str, db: Session = Depends(get_db)):
@@ -3306,8 +3221,8 @@ async def sync_conversion_views(conversion_id: str, req: RequesterOnly, db: Sess
 @router.post("/conversions/{conversion_id}/appeal", dependencies=[Depends(require_internal_caller)])
 async def appeal_conversion(conversion_id: str, req: AppealConversionRequest, db: Session = Depends(get_db)):
     """
-    Distributor appeals an unfair merchant rejection.
-    Invokes Sovereign Gemini AI Arbitrator for an objective, binding settlement.
+    Distributor appeals a merchant rejection. An AI review gives a verdict; if it
+    sides with the creator the work goes back to the merchant, who decides again.
     """
     conv = db.query(BountyConversionDB).filter(BountyConversionDB.id == conversion_id).first()
     if not conv:
@@ -3337,58 +3252,41 @@ async def appeal_conversion(conversion_id: str, req: AppealConversionRequest, db
                 "dispute_status": conv.dispute_status, "status": conv.status, "verdict": verdict}
 
     if decision == "overrule_merchant":
+        # The AI can't pay on the merchant's behalf. Its verdict reopens the work so the
+        # merchant decides again with the verdict in front of them. One appeal per submission.
         payout = conv.payout_amount or bounty.payout_amount
-        if bounty.escrow_remaining >= payout:
-            bounty.escrow_remaining = max(0.0, bounty.escrow_remaining - payout)
-            if bounty.escrow_remaining <= 0:
-                bounty.status = "exhausted"
-
-            conv.status = "released"
-            conv.released_at = datetime.utcnow()
-            conv.dispute_status = "arbitrated_approved"
-
-            if claim:
-                wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == claim.marketer_id).first()
-                if not wallet:
-                    wallet = DistributorWalletDB(user_id=claim.marketer_id, cleared_balance=payout, pending_balance=0.0)
-                    db.add(wallet)
-                else:
-                    wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
-
-                # Unslash stake if previously slashed
-                if claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "slashed":
-                    wallet.cleared_balance = (wallet.cleared_balance or 0.0) + claim.stake_locked
-                    claim.stake_status = "refunded"
-
-                _update_reputation_on_review(claim.marketer_id, approved=True, ai_score=90, db=db)
-                _create_notification(
-                    db=db,
-                    user_id=claim.marketer_id,
-                    title="Arbitration Ruled in Your Favor!",
-                    message=f"Sovereign AI arbitrated your appeal for '{bounty.title}' and overruled the merchant rejection. ₦{payout:,.0f} released to your wallet.",
-                    notif_type="appeal_resolved",
-                    role="distributor"
-                )
+        conv.status = "pending_escrow"
+        conv.dispute_status = "arbitrated_approved"
+        conv.review_reminded_at = None
+        if claim and claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "slashed":
+            claim.stake_status = "locked"  # settled again by the merchant's new decision
+        if claim:
             _create_notification(
                 db=db,
-                user_id=bounty.user_id,
-                title="Arbitration Decision Rendered",
-                message=f"Sovereign AI arbitrated proof dispute on '{bounty.title}'. Ruling: Contributor proof meets standards; escrow released.",
+                user_id=claim.marketer_id,
+                title="Your appeal was upheld",
+                message=f"The review of your appeal for '{bounty.title}' found your work meets the brief. It's back with the merchant to approve ₦{payout:,.0f}.",
                 notif_type="appeal_resolved",
-                role="merchant"
+                role="distributor"
             )
-
-            # Tier 5: Enterprise Webhook dispatch
-            _dispatch_enterprise_webhook(
-                event_type="dispute_verdict",
-                bounty=bounty,
-                payload={
-                    "contributor": conv.customer_identifier,
-                    "decision": decision,
-                    "verdict": verdict.get("verdict_summary"),
-                    "payout": payout,
-                }
-            )
+        _create_notification(
+            db=db,
+            user_id=bounty.user_id,
+            title="Please look at this work again",
+            message=f"A creator appealed your rejection on '{bounty.title}', and the review found the work meets the brief. Please approve or reject it again.",
+            notif_type="needs_review",
+            role="merchant"
+        )
+        _dispatch_enterprise_webhook(
+            event_type="dispute_verdict",
+            bounty=bounty,
+            payload={
+                "contributor": conv.customer_identifier,
+                "decision": decision,
+                "verdict": verdict.get("verdict_summary"),
+                "payout": payout,
+            }
+        )
     else:
         conv.dispute_status = "arbitrated_upheld"
         if claim:
