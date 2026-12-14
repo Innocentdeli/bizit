@@ -94,6 +94,18 @@ _churn_events: Dict[tuple, int] = {}
 
 # ─── Sample Data Generators for Zero-Dropoff Sandbox Verification ──────────────
 
+# Sample data is for local development only, never for a merchant's real store.
+_SANDBOX_ALLOWED = os.getenv("STORE_CONNECTOR_SANDBOX", "").strip() == "1"
+
+
+def _not_connected(platform: str, message: str) -> Dict[str, Any]:
+    return {
+        "success": False, "product_count": 0, "order_count": 0, "customer_count": 0,
+        "mrr": 0.0, "total_revenue": 0.0, "churn_rate_pct": 0.0, "avg_order_value": 0.0,
+        "message": message, "products": [], "customers": [],
+    }
+
+
 def _get_sandbox_products(platform: str) -> List[StoreProductItem]:
     if platform == "shopify":
         return [
@@ -141,7 +153,7 @@ async def _sync_shopify(shop_url: str, access_token: str) -> Dict[str, Any]:
     if not shop.endswith(".myshopify.com") and "." not in shop:
         shop = f"{shop}.myshopify.com"
 
-    if access_token.startswith("sandbox_") or access_token.startswith("shpat_sandbox"):
+    if _SANDBOX_ALLOWED and (access_token.startswith("sandbox_") or access_token.startswith("shpat_sandbox")):
         products = _get_sandbox_products("shopify")
         customers = _get_sandbox_customers("shopify")
         return {
@@ -223,8 +235,8 @@ async def _sync_shopify(shop_url: str, access_token: str) -> Dict[str, Any]:
                 "churn_rate_pct": 0.0,
                 "avg_order_value": avg_order_value,
                 "message": f"Shopify catalog ({len(extracted_products)} items) and CRM contacts ({len(extracted_customers)}) synced",
-                "products": extracted_products or _get_sandbox_products("shopify"),
-                "customers": extracted_customers or _get_sandbox_customers("shopify"),
+                "products": extracted_products,
+                "customers": extracted_customers,
             }
     except Exception as e:
         logger.error(f"Shopify sync error: {e}")
@@ -239,7 +251,7 @@ async def _sync_woocommerce(store_url: str, consumer_key: str, consumer_secret: 
     if not url.startswith("http://") and not url.startswith("https://"):
         url = f"https://{url}"
 
-    if consumer_key.startswith("ck_sandbox") or consumer_secret.startswith("cs_sandbox"):
+    if _SANDBOX_ALLOWED and (consumer_key.startswith("ck_sandbox") or consumer_secret.startswith("cs_sandbox")):
         return {
             "success": True,
             "product_count": 89,
@@ -307,8 +319,8 @@ async def _sync_woocommerce(store_url: str, consumer_key: str, consumer_secret: 
                 "churn_rate_pct": 0.0,
                 "avg_order_value": avg_order_value,
                 "message": f"WooCommerce synced: {product_count} products, {customer_count} customers",
-                "products": extracted_products or _get_sandbox_products("woocommerce"),
-                "customers": extracted_customers or _get_sandbox_customers("woocommerce"),
+                "products": extracted_products,
+                "customers": extracted_customers,
             }
     except Exception as e:
         logger.error(f"WooCommerce sync error: {e}")
@@ -319,7 +331,7 @@ async def _sync_woocommerce(store_url: str, consumer_key: str, consumer_secret: 
         }
 
 async def _sync_paystack(secret_key: str) -> Dict[str, Any]:
-    if secret_key.startswith("sk_test_sandbox") or secret_key.startswith("sk_sandbox"):
+    if _SANDBOX_ALLOWED and (secret_key.startswith("sk_test_sandbox") or secret_key.startswith("sk_sandbox")):
         return {
             "success": True,
             "product_count": 0,
@@ -390,7 +402,7 @@ async def _sync_paystack(secret_key: str) -> Dict[str, Any]:
                 "avg_order_value": avg_order_value,
                 "message": f"Paystack synced: ₦{total_revenue:,.2f} revenue, {len(unique_customers)} CRM customers",
                 "products": [],
-                "customers": list(unique_customers.values()) or _get_sandbox_customers("paystack"),
+                "customers": list(unique_customers.values()),
             }
     except Exception as e:
         logger.error(f"Paystack sync error: {e}")
@@ -401,7 +413,7 @@ async def _sync_paystack(secret_key: str) -> Dict[str, Any]:
         }
 
 async def _sync_stripe(secret_key: str) -> Dict[str, Any]:
-    if secret_key.startswith("sk_test_sandbox") or secret_key.startswith("sk_sandbox"):
+    if _SANDBOX_ALLOWED and (secret_key.startswith("sk_test_sandbox") or secret_key.startswith("sk_sandbox")):
         return {
             "success": True,
             "product_count": 0,
@@ -476,7 +488,7 @@ async def _sync_stripe(secret_key: str) -> Dict[str, Any]:
                 "avg_order_value": avg_order_value,
                 "message": f"Stripe synced: ${total_revenue:,.2f} volume, {len(unique_customers)} customers",
                 "products": [],
-                "customers": list(unique_customers.values()) or _get_sandbox_customers("stripe"),
+                "customers": list(unique_customers.values()),
             }
     except Exception as e:
         logger.error(f"Stripe sync error: {e}")
@@ -487,7 +499,7 @@ async def _sync_stripe(secret_key: str) -> Dict[str, Any]:
         }
 
 async def _sync_bumpa(api_token: str) -> Dict[str, Any]:
-    if api_token.startswith("bumpa_sandbox"):
+    if _SANDBOX_ALLOWED and api_token.startswith("bumpa_sandbox"):
         return {
             "success": True,
             "product_count": 64,
@@ -522,14 +534,14 @@ async def _sync_bumpa(api_token: str) -> Dict[str, Any]:
                 "success": True,
                 "product_count": product_count,
                 "order_count": order_count,
-                "customer_count": max(int(order_count * 0.85), 0),
+                "customer_count": 0,  # Bumpa's customer list isn't read yet; never estimated
                 "mrr": 0.0,
                 "total_revenue": round(total_revenue, 2),
                 "churn_rate_pct": 0.0,
                 "avg_order_value": avg_order_value,
                 "message": f"Bumpa synced: {product_count} products, {order_count} orders",
-                "products": _get_sandbox_products("bumpa"),
-                "customers": _get_sandbox_customers("bumpa"),
+                "products": [],
+                "customers": [],
             }
     except Exception as e:
         logger.error(f"Bumpa sync error: {e}")
@@ -541,7 +553,9 @@ async def _sync_bumpa(api_token: str) -> Dict[str, Any]:
 
 async def _sync_lemonsqueezy(api_key: str, store_id: Optional[str] = None) -> Dict[str, Any]:
     # LemonSqueezy SaaS subscription & order sync
-    if api_key.startswith("ls_sandbox") or not api_key:
+    if not api_key:
+        return _not_connected("lemonsqueezy", "Add your LemonSqueezy API key to connect.")
+    if _SANDBOX_ALLOWED and api_key.startswith("ls_sandbox"):
         return {
             "success": True,
             "product_count": 14,
@@ -560,17 +574,15 @@ async def _sync_lemonsqueezy(api_key: str, store_id: Optional[str] = None) -> Di
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.get("https://api.lemonsqueezy.com/v1/subscriptions", headers=headers)
-            mrr = 0.0
-            order_count = 0
-            if res.status_code == 200:
-                subs = res.json().get("data", [])
-                order_count = len(subs)
+            if res.status_code != 200:
+                return _not_connected("lemonsqueezy", "LemonSqueezy didn't accept that API key.")
+            subs = res.json().get("data", [])
             return {
-                "success": True, "product_count": 14, "order_count": order_count or 142,
-                "customer_count": 198, "mrr": 6840.0, "total_revenue": 38450.0, "churn_rate_pct": 2.1,
-                "avg_order_value": 270.7, "message": "LemonSqueezy synced",
-                "products": _get_sandbox_products("lemonsqueezy"),
-                "customers": _get_sandbox_customers("lemonsqueezy"),
+                "success": True, "product_count": 0, "order_count": len(subs),
+                "customer_count": 0, "mrr": 0.0, "total_revenue": 0.0, "churn_rate_pct": 0.0,
+                "avg_order_value": 0.0, "message": f"LemonSqueezy synced: {len(subs)} subscriptions",
+                "products": [],
+                "customers": [],
             }
     except Exception as e:
         return {
@@ -581,7 +593,9 @@ async def _sync_lemonsqueezy(api_key: str, store_id: Optional[str] = None) -> Di
 
 async def _sync_hubspot(access_token: str) -> Dict[str, Any]:
     # HubSpot CRM 2-way sync
-    if access_token.startswith("pat-sandbox") or not access_token:
+    if not access_token:
+        return _not_connected("hubspot", "Add your HubSpot access token to connect.")
+    if _SANDBOX_ALLOWED and access_token.startswith("pat-sandbox"):
         return {
             "success": True,
             "product_count": 0,
@@ -600,14 +614,16 @@ async def _sync_hubspot(access_token: str) -> Dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             c_res = await client.get("https://api.hubapi.com/crm/v3/objects/contacts?limit=50", headers=headers)
-            contact_count = len(c_res.json().get("results", [])) if c_res.status_code == 200 else 320
+            if c_res.status_code != 200:
+                return _not_connected("hubspot", "HubSpot didn't accept that access token.")
+            contact_count = len(c_res.json().get("results", []))
             return {
-                "success": True, "product_count": 0, "order_count": 48,
-                "customer_count": contact_count, "mrr": 0.0, "total_revenue": 14200000.0,
-                "churn_rate_pct": 0.0, "avg_order_value": 295833.0,
-                "message": f"HubSpot synced: {contact_count} contacts imported into DIMA CRM",
+                "success": True, "product_count": 0, "order_count": 0,
+                "customer_count": contact_count, "mrr": 0.0, "total_revenue": 0.0,
+                "churn_rate_pct": 0.0, "avg_order_value": 0.0,
+                "message": f"HubSpot synced: {contact_count} contacts found",
                 "products": [],
-                "customers": _get_sandbox_customers("hubspot"),
+                "customers": [],
             }
     except Exception as e:
         return {
@@ -617,7 +633,9 @@ async def _sync_hubspot(access_token: str) -> Dict[str, Any]:
         }
 
 async def _sync_google_calendar(calendar_id: str, access_token: str) -> Dict[str, Any]:
-    # Service Agency Calendar sync for appointments & discovery calls
+    # No Google Calendar API call exists yet; only development may see sample bookings.
+    if not _SANDBOX_ALLOWED:
+        return _not_connected("google_calendar", "Google Calendar sync isn't available yet.")
     return {
         "success": True,
         "product_count": 0,
@@ -760,17 +778,19 @@ async def get_connections(user_id: str = Query(...)):
 @router.post("/paystack/webhook")
 async def paystack_webhook(request: Request, x_paystack_signature: Optional[str] = Header(None)):
     raw_body = await request.body()
-    secret_key = None
-    for (uid, plat), conn in _store_connections.items():
-        if plat == "paystack":
-            secret_key = conn.get("secret_key")
-            break
-
-    if secret_key and x_paystack_signature and not secret_key.startswith("sk_test_sandbox"):
-        computed_sig = hmac.new(secret_key.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
-        if computed_sig != x_paystack_signature:
-            logger.warning("Paystack webhook signature mismatch")
-            raise HTTPException(status_code=400, detail="Invalid signature")
+    # The event belongs to the one merchant whose secret key signed it. Unsigned
+    # or unmatched events change nothing.
+    owners = []
+    if x_paystack_signature:
+        for key, conn in _store_connections.items():
+            secret_key = conn.get("secret_key") or ""
+            if key[1] != "paystack" or not secret_key:
+                continue
+            computed = hmac.new(secret_key.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
+            if hmac.compare_digest(computed, x_paystack_signature):
+                owners.append(key)
+    if not owners:
+        raise HTTPException(status_code=401, detail="Invalid signature")
 
     try: payload = json.loads(raw_body.decode("utf-8"))
     except Exception: raise HTTPException(status_code=400, detail="Malformed JSON")
@@ -781,8 +801,9 @@ async def paystack_webhook(request: Request, x_paystack_signature: Optional[str]
 
     logger.info(f"Paystack webhook: event={event}, amount={amount}")
 
-    for (uid, plat), conn in _store_connections.items():
-        if plat == "paystack":
+    for (uid, plat) in owners:
+        conn = _store_connections[(uid, plat)]
+        if True:
             if event == "charge.success":
                 conn["order_count"] = conn.get("order_count", 0) + 1
                 conn["total_revenue"] = conn.get("total_revenue", 0.0) + amount
@@ -798,9 +819,31 @@ async def paystack_webhook(request: Request, x_paystack_signature: Optional[str]
 
     return {"status": "processed", "event": event}
 
+def _stripe_signature_ok(raw_body: bytes, header: Optional[str], secret: str, tolerance: int = 300) -> bool:
+    """Stripe-Signature: t=<ts>,v1=<hex HMAC-SHA256 of "<ts>.<body>">, within 5 minutes."""
+    if not header or not secret:
+        return False
+    parts = {}
+    for item in header.split(","):
+        k, _, v = item.partition("=")
+        parts.setdefault(k.strip(), []).append(v.strip())
+    try:
+        ts = int(parts.get("t", ["0"])[0])
+    except ValueError:
+        return False
+    if abs(int(datetime.now(timezone.utc).timestamp()) - ts) > tolerance:
+        return False
+    expected = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw_body, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, sig) for sig in parts.get("v1", []))
+
+
 @router.post("/stripe/webhook")
 async def stripe_webhook(request: Request, stripe_signature: Optional[str] = Header(None)):
     raw_body = await request.body()
+    owners = [key for key, conn in _store_connections.items()
+              if key[1] == "stripe" and _stripe_signature_ok(raw_body, stripe_signature, conn.get("webhook_secret") or "")]
+    if not owners:
+        raise HTTPException(status_code=401, detail="Invalid signature")
     try: payload = json.loads(raw_body.decode("utf-8"))
     except Exception: raise HTTPException(status_code=400, detail="Malformed JSON")
 
@@ -810,8 +853,9 @@ async def stripe_webhook(request: Request, stripe_signature: Optional[str] = Hea
 
     logger.info(f"Stripe webhook: event={event_type}, amount={amount}")
 
-    for (uid, plat), conn in _store_connections.items():
-        if plat == "stripe":
+    for (uid, plat) in owners:
+        conn = _store_connections[(uid, plat)]
+        if True:
             if event_type in ["payment_intent.succeeded", "charge.succeeded"]:
                 conn["order_count"] = conn.get("order_count", 0) + 1
                 conn["total_revenue"] = conn.get("total_revenue", 0.0) + amount

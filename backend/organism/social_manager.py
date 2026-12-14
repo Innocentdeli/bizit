@@ -73,7 +73,9 @@ Output valid JSON only:
             "https://images.unsplash.com/photo-1556761175-4b46a572b786?q=80&w=800&auto=format&fit=crop", # Cafe/Service
             "https://images.unsplash.com/photo-1521791136064-7986c2920216?q=80&w=800&auto=format&fit=crop"  # Team/Professional
         ]
-        promo_img = random.choice(mock_images)
+        # A random stock photo isn't the business's image; drafts carry none.
+        promo_img = None
+        del mock_images
 
         # 4. Save to Database
         post = SocialPost(
@@ -91,16 +93,16 @@ Output valid JSON only:
             cycle="SOCIAL",
             business_id=top_business.id,
             business_name=top_business.name,
-            action="Generated Promo Tweet",
+            action="Drafted promo post (not published)",
             detail=copy,
-            impact="+150 estimated platform impressions",
+            impact="",
             status="DONE",
             autonomous=True
         )
         db.add(activity)
         
         db.commit()
-        logger.info(f"[SOCIAL] Successfully posted promo for {top_business.name}.")
+        logger.info(f"[SOCIAL] Drafted (not published) a promo for {top_business.name}.")
         
     except Exception as e:
         logger.error(f"[SOCIAL] Cycle failed: {e}")

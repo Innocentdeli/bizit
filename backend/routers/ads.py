@@ -89,6 +89,8 @@ class ThrottleRequest(BaseModel):
     ad_account_id: Optional[str] = None    # Meta
     customer_id: Optional[str] = None      # Google
     advertiser_id: Optional[str] = None    # TikTok
+    platform_budget_id: Optional[str] = None  # Google campaign budget
+    platform_adset_id: Optional[str] = None   # TikTok ad group
 
 class SyncInsightsRequest(BaseModel):
     user_id: str
@@ -226,7 +228,7 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
             "campaign_name": req.campaign_name,
             "daily_budget": req.daily_budget,
             "target_cac": req.target_cac,
-            "status": "live",
+            "status": "test",
             "access_token": req.access_token,
             "ad_account_id": req.ad_account_id,
             "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -235,7 +237,7 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
             _deployments[req.project_id] = []
         _deployments[req.project_id].append(deployment)
         _insights_cache[req.project_id] = _generate_sandbox_insights(req.project_id, "meta")
-        return {"status": "success", "deployment": deployment}
+        return {"status": "success", "deployment": _public_deployment(deployment)}
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -245,7 +247,8 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
                 data={
                     "name": req.campaign_name,
                     "objective": req.objective,
-                    "status": "ACTIVE",
+                    # Created paused: nothing spends until the merchant switches it on.
+                    "status": "PAUSED",
                     "special_ad_categories": "[]",
                     "access_token": req.access_token,
                 }
@@ -347,7 +350,7 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
                 "campaign_name": req.campaign_name,
                 "daily_budget": req.daily_budget,
                 "target_cac": req.target_cac,
-                "status": "live",
+                "status": "paused",
                 "access_token": req.access_token,
                 "ad_account_id": req.ad_account_id,
                 "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -363,7 +366,7 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
                 req.project_id, platform_campaign_id, req.ad_account_id, req.access_token
             )
 
-            return {"status": "success", "deployment": deployment}
+            return {"status": "success", "deployment": _public_deployment(deployment)}
 
     except httpx.RequestError as e:
         logger.error(f"Meta API network error: {e}")
@@ -398,7 +401,7 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
             "campaign_name": req.campaign_name,
             "daily_budget": req.daily_budget,
             "target_cac": req.target_cac,
-            "status": "live",
+            "status": "test",
             "access_token": req.access_token,
             "customer_id": req.customer_id,
             "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -407,13 +410,17 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
             _deployments[req.project_id] = []
         _deployments[req.project_id].append(deployment)
         _insights_cache[req.project_id] = _generate_sandbox_insights(req.project_id, "google")
-        return {"status": "success", "deployment": deployment}
+        return {"status": "success", "deployment": _public_deployment(deployment)}
+
+    developer_token = os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN", "").strip()
+    if not developer_token:
+        raise HTTPException(status_code=503, detail="Google Ads launching isn't available yet.")
 
     try:
         headers = {
             "Authorization": f"Bearer {req.access_token}",
             "Content-Type": "application/json",
-            "developer-token": "",  # Set via env var in production
+            "developer-token": developer_token,
         }
         base_url = f"https://googleads.googleapis.com/v15/customers/{req.customer_id}"
 
@@ -445,7 +452,7 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
                 "operations": [{
                     "create": {
                         "name": req.campaign_name,
-                        "status": "ENABLED",
+                        "status": "PAUSED",  # nothing spends until the merchant enables it
                         "campaign_budget": budget_resource,
                         "advertising_channel_type": "SEARCH",
                         "bidding_strategy_type": req.objective,
@@ -471,10 +478,11 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
                 "user_id": req.user_id,
                 "platform": "google",
                 "platform_campaign_id": platform_campaign_id,
+                "platform_budget_id": budget_resource.split("/")[-1] if budget_resource else None,
                 "campaign_name": req.campaign_name,
                 "daily_budget": req.daily_budget,
                 "target_cac": req.target_cac,
-                "status": "live",
+                "status": "paused",
                 "access_token": req.access_token,
                 "customer_id": req.customer_id,
                 "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -484,7 +492,7 @@ async def deploy_google_campaign(req: DeployGoogleRequest, background_tasks: Bac
                 _deployments[req.project_id] = []
             _deployments[req.project_id].append(deployment)
 
-            return {"status": "success", "deployment": deployment}
+            return {"status": "success", "deployment": _public_deployment(deployment)}
 
     except httpx.RequestError as e:
         logger.error(f"Google Ads API network error: {e}")
@@ -521,7 +529,7 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
             "campaign_name": req.campaign_name,
             "daily_budget": req.daily_budget,
             "target_cac": req.target_cac,
-            "status": "live",
+            "status": "test",
             "access_token": req.access_token,
             "advertiser_id": req.advertiser_id,
             "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -530,7 +538,7 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
             _deployments[req.project_id] = []
         _deployments[req.project_id].append(deployment)
         _insights_cache[req.project_id] = _generate_sandbox_insights(req.project_id, "tiktok")
-        return {"status": "success", "deployment": deployment}
+        return {"status": "success", "deployment": _public_deployment(deployment)}
 
     try:
         headers = {
@@ -547,7 +555,7 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
                 "objective_type": req.objective,
                 "budget_mode": "BUDGET_MODE_TOTAL",
                 "budget": req.daily_budget * 30,  # TikTok uses total budget; estimate 30-day
-                "operation_status": "ENABLE",
+                "operation_status": "DISABLE",  # nothing spends until the merchant enables it
             }
             campaign_resp = await client.post(
                 f"{base_url}/campaign/create/",
@@ -594,7 +602,7 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
                 "campaign_name": req.campaign_name,
                 "daily_budget": req.daily_budget,
                 "target_cac": req.target_cac,
-                "status": "live",
+                "status": "paused",
                 "access_token": req.access_token,
                 "advertiser_id": req.advertiser_id,
                 "deployed_at": datetime.now(timezone.utc).isoformat(),
@@ -604,7 +612,7 @@ async def deploy_tiktok_campaign(req: DeployTikTokRequest, background_tasks: Bac
                 _deployments[req.project_id] = []
             _deployments[req.project_id].append(deployment)
 
-            return {"status": "success", "deployment": deployment}
+            return {"status": "success", "deployment": _public_deployment(deployment)}
 
     except httpx.RequestError as e:
         logger.error(f"TikTok API network error: {e}")
@@ -700,35 +708,46 @@ async def throttle_campaign_budget(req: ThrottleRequest):
                     f"https://graph.facebook.com/v19.0/{req.platform_campaign_id}/adsets",
                     params={"fields": "id,daily_budget", "access_token": req.access_token}
                 )
-                if adsets_resp.status_code == 200:
-                    adsets = adsets_resp.json().get("data", [])
-                    for adset in adsets:
-                        await client.post(
-                            f"https://graph.facebook.com/v19.0/{adset['id']}",
-                            data={
-                                "daily_budget": daily_budget_cents,
-                                "access_token": req.access_token,
-                            }
-                        )
+                if adsets_resp.status_code != 200:
+                    raise RuntimeError(f"meta adsets lookup {adsets_resp.status_code}")
+                adsets = adsets_resp.json().get("data", [])
+                if not adsets:
+                    raise RuntimeError("meta campaign has no ad sets")
+                for adset in adsets:
+                    upd = await client.post(
+                        f"https://graph.facebook.com/v19.0/{adset['id']}",
+                        data={
+                            "daily_budget": daily_budget_cents,
+                            "access_token": req.access_token,
+                        }
+                    )
+                    if upd.status_code != 200:
+                        raise RuntimeError(f"meta adset update {upd.status_code}")
                 result["message"] = f"Meta ad set budget throttled to ₦{req.new_daily_budget:,.0f}/day"
 
         elif req.platform == "google":
+            developer_token = os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN", "").strip()
+            if not developer_token or not req.platform_budget_id:
+                raise RuntimeError("google budget id or developer token missing")
             async with httpx.AsyncClient(timeout=15.0) as client:
-                headers = {"Authorization": f"Bearer {req.access_token}", "Content-Type": "application/json"}
-                # Update campaign budget
+                headers = {"Authorization": f"Bearer {req.access_token}", "Content-Type": "application/json",
+                           "developer-token": developer_token}
+                # Update the campaign's budget (a budget id, not the campaign id)
                 payload = {
                     "operations": [{
                         "update": {
-                            "resource_name": f"customers/{req.customer_id}/campaignBudgets/{req.platform_campaign_id}",
+                            "resource_name": f"customers/{req.customer_id}/campaignBudgets/{req.platform_budget_id}",
                             "amount_micros": int(req.new_daily_budget * 1_000_000),
                         },
                         "update_mask": "amount_micros"
                     }]
                 }
-                await client.post(
+                upd = await client.post(
                     f"https://googleads.googleapis.com/v15/customers/{req.customer_id}/campaignBudgets:mutate",
                     json=payload, headers=headers
                 )
+                if upd.status_code != 200:
+                    raise RuntimeError(f"google budget update {upd.status_code}")
                 result["message"] = f"Google Ads budget throttled to ₦{req.new_daily_budget:,.0f}/day"
 
         elif req.platform == "tiktok":
@@ -736,13 +755,17 @@ async def throttle_campaign_budget(req: ThrottleRequest):
                 headers = {"Access-Token": req.access_token, "Content-Type": "application/json"}
                 payload = {
                     "advertiser_id": req.advertiser_id,
-                    "adgroup_id": req.platform_campaign_id,
+                    "adgroup_id": req.platform_adset_id,
                     "budget": req.new_daily_budget,
                 }
-                await client.post(
+                if not req.platform_adset_id:
+                    raise RuntimeError("tiktok ad group id missing")
+                upd = await client.post(
                     "https://business-api.tiktok.com/open_api/v1.3/adgroup/update/",
                     json=payload, headers=headers
                 )
+                if upd.status_code != 200 or upd.json().get("code") != 0:
+                    raise RuntimeError("tiktok ad group update rejected")
                 result["message"] = f"TikTok ad group budget throttled to ₦{req.new_daily_budget:,.0f}/day"
 
         logger.info(f"CPA throttle applied: platform={req.platform} project={req.project_id} new_budget={req.new_daily_budget}")
@@ -750,7 +773,7 @@ async def throttle_campaign_budget(req: ThrottleRequest):
     except Exception as e:
         logger.error(f"CPA throttle failed: {e}")
         result["status"] = "error"
-        result["error"] = str(e)
+        result["message"] = "The budget change didn't go through."
 
     return result
 
@@ -767,7 +790,7 @@ async def run_autonomous_optimizer(background_tasks: BackgroundTasks):
 
     for project_id, deployments in _deployments.items():
         for dep in deployments:
-            if dep.get("status") != "live":
+            if dep.get("status") not in ("live", "paused"):
                 continue
             checked_count += 1
             insights = _insights_cache.get(project_id, {})
@@ -791,10 +814,15 @@ async def run_autonomous_optimizer(background_tasks: BackgroundTasks):
                         ad_account_id=dep.get("ad_account_id"),
                         customer_id=dep.get("customer_id"),
                         advertiser_id=dep.get("advertiser_id"),
+                        platform_budget_id=dep.get("platform_budget_id"),
+                        platform_adset_id=dep.get("platform_adset_id"),
                     )
-                    await throttle_campaign_budget(th_req)
+                    th_result = await throttle_campaign_budget(th_req)
                 except Exception as th_err:
                     logger.warning(f"[CPA Guard] Failed to actuate API throttle: {th_err}")
+                    th_result = {"status": "error"}
+                if th_result.get("status") != "ok":
+                    continue  # only record a budget change the platform accepted
 
                 dep["daily_budget"] = new_budget
                 dep["status"] = "throttled"
@@ -828,29 +856,22 @@ def _empty_insights(project_id: str) -> dict:
     }
 
 
+def _public_deployment(dep: dict) -> dict:
+    """A deployment as the caller may see it: never the merchant's platform token."""
+    return {k: v for k, v in dep.items() if k != "access_token"}
+
+
 def _generate_sandbox_insights(project_id: str, platform: str) -> dict:
-    import random
-    deps = _deployments.get(project_id, [])
-    dep = deps[-1] if deps else {}
-    daily_budget = float(dep.get("daily_budget", 25000))
-    target_cac = float(dep.get("target_cac", 4800))
-
-    spend = round(daily_budget * random.uniform(0.55, 0.88), 2)
-    impressions = int(spend * random.uniform(22, 35))
-    clicks = int(impressions * random.uniform(0.021, 0.038))
-    live_cpa = round(target_cac * random.uniform(0.92, 1.25), 2)
-    conversions = max(1, int(spend / max(1, live_cpa)))
-    revenue = round(conversions * target_cac * random.uniform(2.2, 4.0), 2)
-    roas = round(revenue / max(1, spend), 2)
-
+    """Test-mode campaigns don't run, so they have no results. Never invent numbers."""
     return {
         "project_id": project_id,
-        "live_cpa": live_cpa,
-        "live_roas": roas,
-        "live_impressions": impressions,
-        "live_clicks": clicks,
-        "live_spend": spend,
-        "last_synced_at": datetime.now(timezone.utc).isoformat(),
+        "live_cpa": 0,
+        "live_roas": 0,
+        "live_impressions": 0,
+        "live_clicks": 0,
+        "live_spend": 0,
+        "test_mode": True,
+        "last_synced_at": None,
     }
 
 

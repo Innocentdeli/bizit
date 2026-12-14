@@ -14,6 +14,7 @@ Schedule:
 """
 
 import logging
+import os
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -169,10 +170,15 @@ def start_organism():
     def _run_omnichannel_dispatch_cycle():
         import urllib.request
         import json
+        cron_secret = os.getenv("CRON_SECRET", "").strip()
+        if not cron_secret:
+            return  # the web app refuses unauthenticated dispatch; nothing to do
+        web_url = (os.getenv("WEB_INTERNAL_URL") or "http://localhost:3000").rstrip("/")
         try:
             req = urllib.request.Request(
-                "http://localhost:3000/api/cron/omnichannel-dispatch",
-                headers={"User-Agent": "MoniGrot-Organism-Scheduler/1.0"}
+                f"{web_url}/api/cron/omnichannel-dispatch",
+                headers={"User-Agent": "MoniGrot-Organism-Scheduler/1.0",
+                         "Authorization": f"Bearer {cron_secret}"}
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode())

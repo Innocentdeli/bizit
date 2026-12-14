@@ -244,6 +244,31 @@ class SynthesizeStrategyRequest(BaseModel):
     timeline_days: int = 90
     business_category: str = "fashion"
     user_id: str = "server-user"
+    avg_order_value: Optional[float] = None  # what the merchant says a typical order is worth
+
+CATEGORY_AOV_ESTIMATE = {"fashion": 35000.0}
+DEFAULT_AOV_ESTIMATE = 50000.0
+
+
+def _resolve_avg_order_value(db: Session, req: "SynthesizeStrategyRequest") -> tuple:
+    """Average order value, from the most trustworthy source available:
+    the merchant's own figure, then their connected store's real orders, then
+    a category estimate (labelled as such)."""
+    if req.avg_order_value and req.avg_order_value > 0:
+        return float(req.avg_order_value), "merchant"
+    try:
+        from sqlalchemy import text
+        row = db.execute(text(
+            'SELECT "avgOrderValue" FROM "StoreConnection" '
+            'WHERE "userId" = :uid AND status = \'active\' AND "orderCount" > 0 AND "avgOrderValue" > 0 '
+            'ORDER BY "orderCount" DESC LIMIT 1'
+        ), {"uid": req.user_id}).first()
+        if row and row[0]:
+            return float(row[0]), "store_orders"
+    except Exception as e:
+        db.rollback()
+        logger.info(f"[marketing_os] store order value unavailable: {e}")
+    return CATEGORY_AOV_ESTIMATE.get(req.business_category, DEFAULT_AOV_ESTIMATE), "estimate"
 
 class CreateProjectRequest(BaseModel):
     user_id: str
@@ -396,6 +421,7 @@ def _match_talent_for_role(talents: List["WorkforceTalentDB"], role_query: str, 
 @router.post("/strategy/synthesize", dependencies=[Depends(require_internal_caller)])
 async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depends(get_db)):
     _ensure_seed_talent(db)
+    aov, aov_source = _resolve_avg_order_value(db, req)
     if req.objective_type == "software_testing":
         target_cust = max(1, int(req.target_value))
         target_rev = 0.0
@@ -406,12 +432,11 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         cac_ceiling = round(req.budget_total / target_cust, 4)
     elif req.objective_type == "revenue" or req.target_unit in ["NGN", "USD", "GBP", "revenue"]:
         target_rev = req.target_value
-        aov = 35000.0 if req.business_category == "fashion" else 50000.0
         target_cust = max(1, int(target_rev / aov))
         cac_ceiling = round(req.budget_total / target_cust, 2)
     else:
         target_cust = max(1, int(req.target_value))
-        target_rev = target_cust * (35000.0 if req.business_category == "fashion" else 50000.0)
+        target_rev = target_cust * aov
         cac_ceiling = round(req.budget_total / target_cust, 2)
 
     channel_pcts, channel_reasoning, ai_driven = await _analyze_channel_mix(req)
@@ -526,6 +551,8 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         "target_revenue": target_rev,
         "target_customers": target_cust,
         "cac_ceiling": cac_ceiling,
+        "avg_order_value": aov,
+        "avg_order_value_source": aov_source,
         "budget_total": req.budget_total,
         "talent_budget": talent_budget,
         "media_budget": media_budget,
@@ -608,7 +635,6 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         bounty_cat = "software" if req.objective_type == "software_testing" else "media" if req.objective_type == "video_views" else "saas" if "tech" in req.title.lower() else "fashion"
         payout_type = "per_tester" if req.objective_type == "software_testing" else "per_1k_views" if req.objective_type == "video_views" else "per_sale"
         payout_amt = cac_ceiling if payout_type in ["per_tester", "per_1k_views"] else round(cac_ceiling * 0.7, 2)
-        bounty_escrow = round(req.budget_total * 0.3)
 
         frontend_base = os.getenv("FRONTEND_URL", "https://monigrot.com").rstrip("/")
         dest_url = "https://testflight.apple.com" if req.objective_type == "software_testing" else f"{frontend_base}/clips" if req.objective_type == "video_views" else f"{frontend_base}/store"
@@ -622,12 +648,14 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
             payout_amount=float(max(1000.0, payout_amt)),
             is_percentage=False,
             product_price=0.0 if payout_type != "per_sale" else 35000.0,
-            escrow_total=float(max(50000.0, bounty_escrow)),
-            escrow_remaining=float(max(50000.0, bounty_escrow)),
+            # Escrow only comes from verified payments via /network/escrow/deposit;
+            # the bounty goes live when the merchant funds it.
+            escrow_total=0.0,
+            escrow_remaining=0.0,
             target_audience=json.dumps({"project": project.title, "objective": req.objective_type}),
             destination_url=dest_url,
             requirements=f"Official {payout_type.replace('_', ' ')} bounty for {project.title}. Submit verifiable proof of work or conversion.",
-            status="active",
+            status="awaiting_funding",
         )
         db.add(bounty)
     except Exception as e:
@@ -796,10 +824,10 @@ async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Sessi
         gate.status = "approved" if req.action == "approve" else "rejected"
         gate.reviewed_at = datetime.utcnow()
         project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gate.project_id).first()
-        if project and req.action == "approve":
-            if project.current_stage == "APPROVE":
-                project.current_stage = "EXECUTE"
-            project.budget_spent = (project.budget_spent or 0.0) + (gate.cost_amount or 0.0)
+        # Approving a budget is permission to spend, not spend: budget_spent only
+        # grows from money actually committed (gig payouts) or reported by a platform.
+        if project and req.action == "approve" and project.current_stage == "APPROVE":
+            project.current_stage = "EXECUTE"
 
     db.commit()
     return {"status": "success", "gate_id": gate.id, "new_status": gate.status}
@@ -1559,7 +1587,7 @@ async def schedule_social_post(project_id: str, req: ScheduleSocialPostRequest, 
     """
     Drafts post copy with Gemini and schedules it for the given time. There's no
     connected Meta/TikTok/Google Ads credential in this codebase, so at the
-    scheduled time the Marketing OS monitor cycle marks it "published_simulated"
+    scheduled time the Marketing OS monitor cycle marks it "needs_manual_post"
     rather than actually posting — this gives real scheduling behaviour without
     pretending to publish somewhere it can't.
     """
@@ -1581,7 +1609,7 @@ async def schedule_social_post(project_id: str, req: ScheduleSocialPostRequest, 
     dispatch = ChannelDispatchDB(
         project_id=project_id, user_id=req.user_id, channel="social_media", action_type="post",
         subject=req.platform, body=caption, scheduled_for=req.scheduled_for, status="scheduled",
-        detail="Awaiting scheduled time — will be marked published_simulated (no live platform connected).",
+        detail="Waiting for its time. No social account is connected, so you'll be asked to post it yourself.",
     )
     db.add(dispatch)
     db.commit()

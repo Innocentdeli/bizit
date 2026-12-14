@@ -243,6 +243,7 @@ class Lead(Base):
     source = Column(String, nullable=True)
     tags = Column(String, nullable=True)
     assignee_id = Column("assigneeId", String, nullable=True)
+    workspace_id = Column("workspaceId", String, nullable=True)
     created_at = Column("createdAt", DateTime, default=datetime.datetime.utcnow)
     updated_at = Column("updatedAt", DateTime, default=datetime.datetime.utcnow)
 

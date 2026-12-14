@@ -140,7 +140,8 @@ async def _run_execute_stage_actions(db: Session, project, project_title: str) -
 
 
 async def _fire_due_scheduled_posts(db: Session) -> int:
-    """Publishes (simulated — no external platform credentials exist) any social post whose scheduled_for time has passed."""
+    """Flags social posts whose time has come. No social account is connected to
+    this path, so nothing is published; the post is marked for the merchant to post."""
     from routers.marketing_os import ChannelDispatchDB
 
     now = datetime.utcnow()
@@ -151,12 +152,12 @@ async def _fire_due_scheduled_posts(db: Session) -> int:
     for post in due:
         when = _parse_when(post.scheduled_for)
         if when and when <= now:
-            post.status = "published_simulated"
+            post.status = "needs_manual_post"
             fired += 1
             _log_project_activity(
-                db, "SCHEDULED POST FIRED",
-                f"'{post.subject or 'Untitled post'}' was due at {post.scheduled_for} — marked published. "
-                "No live platform (Meta/TikTok/etc.) is connected, so this is a simulated publish.",
+                db, "POST READY TO PUBLISH",
+                f"'{post.subject or 'Untitled post'}' is due. It hasn't been published because no social "
+                "account is connected here, so please post it yourself.",
                 post.project_id, impact="low",
             )
     return fired

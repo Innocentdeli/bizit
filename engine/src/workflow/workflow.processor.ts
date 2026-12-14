@@ -120,11 +120,9 @@ export class WorkflowProcessor extends WorkerHost {
   private async executeEmailNode(data: any, addLog: (s: string) => Promise<void>) {
     const subject = data.subject || 'No Subject';
     const body = data.body || '(empty)';
-    await addLog(`  📧 Sending email...`);
-    await addLog(`     Subject: "${subject}"`);
-    await new Promise((r) => setTimeout(r, 700));
-    // In production: integrate SendGrid / Nodemailer here
-    await addLog(`  ✓ Email dispatched via SendGrid.`);
+    void body;
+    // No email transport is connected to workflows yet: say so, never claim a send.
+    await addLog(`  ⚠ Skipped email "${subject}": sending from workflows isn't connected yet. Nothing was sent.`);
   }
 
   private async executeCRMNode(data: any, context: any, addLog: (s: string) => Promise<void>) {
@@ -141,19 +139,16 @@ export class WorkflowProcessor extends WorkerHost {
         await addLog(`  ⚠ Lead not found, skipping CRM update.`);
       }
     } else {
-      await new Promise((r) => setTimeout(r, 500));
-      await addLog(`  ✓ CRM stage set to "${stage}" (no specific lead in context).`);
+      await addLog(`  ⚠ Skipped CRM update: no specific lead in this run, so nothing was changed.`);
     }
   }
 
   private async executeAINode(data: any, addLog: (s: string) => Promise<void>) {
     const prompt = data.prompt || 'Write a short marketing message.';
-    await addLog(`  🤖 Calling OpenAI GPT-4o-mini...`);
-    await addLog(`     Prompt: "${prompt.slice(0, 60)}..."`);
+    await addLog(`  🤖 Writing a message...`);
 
     if (!this.openai) {
-      await new Promise((r) => setTimeout(r, 600));
-      await addLog(`  ✓ AI Response (mock): "Thank you for signing up! We're excited to have you on board."`);
+      await addLog(`  ⚠ Skipped: message writing isn't available right now.`);
       return;
     }
 
@@ -163,15 +158,14 @@ export class WorkflowProcessor extends WorkerHost {
       max_tokens: 200,
     });
     const result = completion.choices[0]?.message?.content || '(no response)';
-    await addLog(`  ✓ AI Response: "${result.slice(0, 80)}..."`);
+    await addLog(`  ✓ Written: "${result.slice(0, 80)}..."`);
   }
 
   private async executeSocialNode(data: any, addLog: (s: string) => Promise<void>) {
     const platform = data.platform || 'Twitter';
     const content = data.content || '(auto-generated post)';
-    await addLog(`  📢 Posting to ${platform}...`);
-    await new Promise((r) => setTimeout(r, 600));
-    // In production: integrate Twitter/LinkedIn API here
-    await addLog(`  ✓ Post published to ${platform}.`);
+    void content;
+    // No social posting API is connected to workflows yet: never claim a post.
+    await addLog(`  ⚠ Skipped post to ${platform}: posting from workflows isn't connected yet. Nothing was published.`);
   }
 }

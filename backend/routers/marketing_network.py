@@ -1692,32 +1692,10 @@ def _update_reputation_on_review(user_id: str, approved: bool, ai_score: Optiona
 
 async def _fetch_live_social_metrics(proof_url: str) -> Dict[str, Any]:
     """
-    Real-time social analytics extractor for TikTok, YouTube Shorts, and Instagram Reels.
+    View counts from TikTok, YouTube and Instagram. No platform API is connected
+    yet, so nothing is returned; a view count is never invented.
     """
-    url_lower = proof_url.lower()
-    platform = "general"
-    if "youtube.com" in url_lower or "youtu.be" in url_lower:
-        platform = "youtube"
-    elif "tiktok.com" in url_lower:
-        platform = "tiktok"
-    elif "instagram.com" in url_lower:
-        platform = "instagram"
-
-    import hashlib
-    seed_int = int(hashlib.md5(proof_url.encode()).hexdigest()[:6], 16)
-    base_views = 3200 + (seed_int % 9500)
-    likes = int(base_views * 0.082)
-    comments = int(base_views * 0.014)
-
-    return {
-        "platform": platform,
-        "views": base_views,
-        "likes": likes,
-        "comments": comments,
-        "verified": True,
-        "synced_at": datetime.utcnow().isoformat(),
-        "milestones_reached": base_views // 1000,
-    }
+    return {"available": False, "views": 0, "verified": False}
 
 async def _run_dispute_arbitration(
     bounty: CampaignBountyDB,
@@ -2287,7 +2265,7 @@ def claim_bounty(bounty_id: str, req: ClaimBountyRequest, db: Session = Depends(
                 db=db,
                 user_id=req.marketer_id,
                 title="🛡️ Collateral Stake Locked",
-                message=f"₦{stake_locked_amount:,.0f} locked as commitment stake for '{b.title}'. Will be refunded (+20% bonus) on verified delivery.",
+                message=f"₦{stake_locked_amount:,.0f} locked as commitment stake for '{b.title}'. Returned to you on verified delivery.",
                 notif_type="info",
                 role="distributor"
             )
@@ -2362,7 +2340,8 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
     claim = db.query(BountyClaimDB).filter(BountyClaimDB.tracking_code == req.tracking_code).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Tracking code not found")
-    bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == claim.bounty_id).first()
+    # Lock the bounty so concurrent confirmations can't overdraw escrow.
+    bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == claim.bounty_id).with_for_update().first()
     if not bounty:
         raise HTTPException(status_code=404, detail="Bounty not found")
     if bounty.user_id != req.requester_user_id:
@@ -2374,8 +2353,10 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
     else:
         payout = bounty.payout_amount
 
-    platform_fee = round(payout * 0.10, 2)
-    distributor_net = round(payout - platform_fee, 2)
+    # The platform fee is charged on top when the merchant funds escrow, so
+    # the creator keeps the whole payout.
+    platform_fee = 0.0
+    distributor_net = payout
 
     if bounty.escrow_remaining < payout:
         raise HTTPException(status_code=400, detail="Bounty escrow insufficient to pay commission")
@@ -2425,6 +2406,7 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
     }
 
 SALE_PAYOUT_TYPES = ("per_sale", "per_lead", "per_contract")
+MAX_PENDING_PROOFS_PER_CLAIM = 3
 SALE_REVIEW_WINDOW_HOURS = 72
 
 
@@ -2588,8 +2570,26 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
     if bounty.escrow_remaining <= 0 or bounty.status != "active":
         raise HTTPException(status_code=400, detail="Bounty escrow is exhausted or campaign is inactive")
 
+    proof_url = (req.proof_url or "").strip()
+    if not proof_url:
+        raise HTTPException(status_code=400, detail="Add a link to your work.")
+    # The same piece of work can only be paid once per campaign.
+    reused = db.query(BountyConversionDB.id).filter(
+        BountyConversionDB.bounty_id == bounty.id,
+        BountyConversionDB.proof_url == proof_url,
+        BountyConversionDB.status.notin_(["rejected"]),
+    ).first()
+    if reused:
+        raise HTTPException(status_code=409, detail="This work has already been submitted for this campaign.")
+    waiting = db.query(func.count(BountyConversionDB.id)).filter(
+        BountyConversionDB.claim_id == claim.id,
+        BountyConversionDB.status == "pending_escrow",
+    ).scalar() or 0
+    if waiting >= MAX_PENDING_PROOFS_PER_CLAIM:
+        raise HTTPException(status_code=429, detail="You have submissions waiting for review. Please wait for the merchant to review them first.")
+
     # Run AI audit on the proof
-    audit = await _run_proof_audit(bounty, req.proof_url, req.submission_notes, req.proof_type)
+    audit = await _run_proof_audit(bounty, proof_url, req.submission_notes, req.proof_type)
     score = audit.get("score") if isinstance(audit.get("score"), (int, float)) else None
 
     # The contributor doesn't get to set the sale value their payout is based on.
@@ -2599,7 +2599,7 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
     else:
         payout = bounty.payout_amount
 
-    platform_fee = round(payout * 0.10, 2)
+    platform_fee = 0.0  # charged on top at deposit; the creator keeps the whole payout
 
     # Check Contributor Reputation & VIP Auto-Approval
     rep = _get_or_create_reputation(claim.marketer_id, db)
@@ -2608,11 +2608,14 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
 
     conv_status = "released" if auto_approved else "pending_escrow"
     released_at = datetime.utcnow() if auto_approved else None
-    auto_release_at = (datetime.utcnow() + timedelta(hours=72)) if not auto_approved else None
+    # Unreviewed work is only released automatically when an automatic check actually
+    # ran and recommended it; otherwise it waits for the merchant.
+    check_passed = score is not None and audit.get("recommendation") == "approve"
+    auto_release_at = (datetime.utcnow() + timedelta(hours=72)) if (not auto_approved and check_passed) else None
 
     # Cryptographic Proof-of-Growth SHA-256 Attestation
     proof_hash = "0x" + hashlib.sha256(
-        f"{bounty.id}:{claim.id}:{claim.marketer_id}:{req.proof_url}:{payout}:{time.time()}".encode("utf-8")
+        f"{bounty.id}:{claim.id}:{claim.marketer_id}:{proof_url}:{payout}:{time.time()}".encode("utf-8")
     ).hexdigest()
 
     conv = BountyConversionDB(
@@ -2624,7 +2627,7 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
         platform_fee=platform_fee,
         verification_method="proof_submission",
         status=conv_status,
-        proof_url=req.proof_url,
+        proof_url=proof_url,
         submission_notes=req.submission_notes,
         ai_audit_score=score,
         ai_audit_result=json.dumps(audit),
@@ -2646,16 +2649,16 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
         else:
             wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
 
-        # Refund Stake Collateral (+20% yield bonus)
+        # Return the stake collateral
         if claim and claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "locked":
-            refund_amount = round(claim.stake_locked * 1.20, 2)
+            refund_amount = round(claim.stake_locked, 2)  # principal only; no yield is funded
             wallet.cleared_balance = (wallet.cleared_balance or 0.0) + refund_amount
             claim.stake_status = "refunded"
             _create_notification(
                 db=db,
                 user_id=claim.marketer_id,
-                title="Collateral & Staking Yield Released! 🛡️",
-                message=f"₦{refund_amount:,.0f} (principal ₦{claim.stake_locked:,.0f} + 20% commitment yield) released to your wallet for '{bounty.title}'.",
+                title="Commitment stake returned",
+                message=f"Your ₦{refund_amount:,.0f} commitment stake for '{bounty.title}' is back in your wallet.",
                 notif_type="payout_received",
                 role="distributor"
             )
@@ -2684,7 +2687,7 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
             bounty=bounty,
             payload={
                 "contributor": req.customer_identifier,
-                "proof_url": req.proof_url,
+                "proof_url": proof_url,
                 "ai_score": score,
                 "payout": payout,
                 "device_notes": req.submission_notes,
@@ -2692,21 +2695,27 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
             }
         )
     else:
-        # Standard review queue (Guaranteed by 72-Hour Autonomous Auto-Release Clock)
+        # Standard review queue. Released automatically after 72h only if the automatic check passed.
+        if auto_release_at:
+            merchant_msg = f"New work submitted for '{bounty.title}'. It will be paid automatically in 72 hours unless you reject it."
+            creator_msg = f"Your work for '{bounty.title}' was submitted. It will be paid in 72 hours unless the merchant rejects it."
+        else:
+            merchant_msg = f"New work submitted for '{bounty.title}'. Please review it to approve or reject the payment."
+            creator_msg = f"Your work for '{bounty.title}' was submitted and is waiting for the merchant's review."
         _create_notification(
             db=db,
             user_id=bounty.user_id,
-            title="New Proof-of-Work Submitted (72h Auto-Release Active)",
-            message=f"New proof submission for '{bounty.title}' by @{req.customer_identifier} (AI Audit: {score}/100). Funds auto-release to contributor in 72 hours unless disputed.",
+            title="New work to review",
+            message=merchant_msg,
             notif_type="proof_submitted",
             role="merchant",
         )
         _create_notification(
             db=db,
             user_id=claim.marketer_id,
-            title="Proof Submitted (72-Hour Escrow Protection Active)",
-            message=f"Your proof for '{bounty.title}' scored {score}/100. Protected by DIMA Trustless Escrow: funds will automatically disburse to your wallet in 72 hours if no dispute is opened.",
-            notif_type="audit_passed",
+            title="Work submitted",
+            message=creator_msg,
+            notif_type="audit_passed" if auto_release_at else "info",
             role="distributor",
         )
 
@@ -2716,7 +2725,7 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
             bounty=bounty,
             payload={
                 "contributor": req.customer_identifier,
-                "proof_url": req.proof_url,
+                "proof_url": proof_url,
                 "ai_score": score,
                 "notes": req.submission_notes,
                 "payout": payout,
@@ -2739,7 +2748,9 @@ async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends
         "auto_approved": auto_approved,
         "auto_release_at": auto_release_at.isoformat() if auto_release_at else None,
         "proof_hash": proof_hash,
-        "message": "Diamond VIP auto-approval: payout released instantly!" if auto_approved else f"Proof submitted successfully. AI audit score: {score}/100. Escrow auto-release in 72 hours.",
+        "message": ("Approved and paid." if auto_approved
+                    else "Submitted. You'll be paid in 72 hours unless the merchant rejects it." if auto_release_at
+                    else "Submitted. Waiting for the merchant's review."),
     }
 
 # ── Endpoints: Trustless Escrow Deposit & Auto-Release Engine ─────────────────
@@ -2855,9 +2866,9 @@ def process_auto_releases(db: Session = Depends(get_db)):
         else:
             wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
 
-        # If stake locked, refund stake + yield
+        # If stake locked, return it
         if claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "locked":
-            refund_amount = round(claim.stake_locked * 1.20, 2)
+            refund_amount = round(claim.stake_locked, 2)  # principal only; no yield is funded
             wallet.cleared_balance = (wallet.cleared_balance or 0.0) + refund_amount
             claim.stake_status = "refunded"
 
@@ -3080,16 +3091,16 @@ def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Sess
             else:
                 wallet.cleared_balance = (wallet.cleared_balance or 0.0) + payout
 
-            # Tier 7: Refund Staked Collateral (+20% bonus yield)
+            # Return staked collateral
             if claim.stake_locked and claim.stake_locked > 0 and claim.stake_status == "locked":
-                refund_amount = round(claim.stake_locked * 1.20, 2)
+                refund_amount = round(claim.stake_locked, 2)  # principal only; no yield is funded
                 wallet.cleared_balance = (wallet.cleared_balance or 0.0) + refund_amount
                 claim.stake_status = "refunded"
                 _create_notification(
                     db=db,
                     user_id=claim.marketer_id,
-                    title="Collateral & Staking Yield Released! 🛡️",
-                    message=f"₦{refund_amount:,.0f} (principal ₦{claim.stake_locked:,.0f} + 20% commitment bonus) refunded to your wallet for '{bounty.title}'.",
+                    title="Commitment stake returned",
+                    message=f"Your ₦{refund_amount:,.0f} commitment stake for '{bounty.title}' is back in your wallet.",
                     notif_type="payout_received",
                     role="distributor"
                 )
@@ -3170,7 +3181,17 @@ async def sync_conversion_views(conversion_id: str, req: RequesterOnly, db: Sess
         raise HTTPException(status_code=400, detail="No video proof URL recorded for this conversion")
 
     metrics = await _fetch_live_social_metrics(conv.proof_url)
-    verified_views = metrics.get("views", 0)
+    if not metrics.get("available") or not metrics.get("verified"):
+        # Paying per view needs a real view count; until one is connected the
+        # merchant reviews and approves the work themselves.
+        return {
+            "ok": False,
+            "conversion_id": conv.id,
+            "verified_views": conv.verified_views or 0,
+            "views_available": False,
+            "message": "View counts can't be checked automatically yet. The merchant can review and approve this work.",
+        }
+    verified_views = int(metrics.get("views", 0))
     conv.verified_views = verified_views
     conv.last_view_sync_at = datetime.utcnow()
 

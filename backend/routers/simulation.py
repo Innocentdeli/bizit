@@ -18,11 +18,11 @@ class SimulationRunRequest(BaseModel):
     horizon_months: int = 6
 
 @router.get("/inputs")
-def get_simulation_inputs(business_id: str = "default", db: Session = Depends(get_db)):
+def get_simulation_inputs(workspace_id: str, business_id: str = "default", db: Session = Depends(get_db)):
     biz = db.query(Business).filter(Business.id == business_id).first()
-    
-    # Query real PostgreSQL CRM leads
-    real_leads = db.query(Lead).all()
+
+    # Only this workspace's CRM leads; never another merchant's.
+    real_leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all() if workspace_id else []
     if real_leads and len(real_leads) > 0:
         lead_count = float(len(real_leads))
         closed_leads = [l for l in real_leads if (l.stage or "").lower() in ["closed won", "won", "closed"]]

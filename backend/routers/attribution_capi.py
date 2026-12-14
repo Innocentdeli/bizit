@@ -141,16 +141,14 @@ async def execute_meta_capi_dispatch(
         "access_token": meta_capi_token
     }
 
-    # If mock/sandbox token or invalid format, simulate verified response
-    if not meta_capi_token or "mock" in meta_capi_token or len(meta_capi_token) < 20:
-        logger.info(f"[Meta CAPI Sandbox] Event {event.event_name} dispatched for order {event.order_id}")
+    # Without a real pixel and token nothing is sent, and we say so.
+    if (not meta_pixel_id or not meta_capi_token or "mock" in meta_capi_token
+            or len(meta_capi_token) < 20):
         return {
-            "status": "success",
-            "mode": "sandbox",
-            "events_received": 1,
-            "fbtrace_id": f"trace_{uuid.uuid4().hex[:12]}",
+            "status": "skipped",
+            "mode": "not_configured",
+            "events_received": 0,
             "deduplication_key": event.event_id,
-            "dispatched_at": datetime.now(timezone.utc).isoformat()
         }
 
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -283,49 +281,9 @@ async def verify_cod_delivery_otp(payload: CodVerifyOtpRequest):
     settles the cash collection, transitions status to 'otp_verified_paid',
     and fires an instant CAPI Purchase event with the verified net cash.
     """
-    # Accept any 4-digit code in dev/sandbox or match specific orders
-    if len(payload.otp_code) != 4 or not payload.otp_code.isdigit():
-        raise HTTPException(status_code=400, detail="Delivery OTP must be a valid 4-digit numeric code.")
-
-    verified_at = datetime.now(timezone.utc).isoformat()
-    order_id = payload.order_id
-    collected = payload.collected_amount or 28500.0
-
-    # Auto-dispatch CAPI Purchase Event with 100% verified cash settlement
-    event_id = f"capi_cod_{order_id}_{int(time.time())}"
-    capi_event = CapiDispatchEvent(
-        user_id=payload.user_id,
-        visitor_id=f"vid_verified_{order_id[-6:]}",
-        event_name="Purchase",
-        event_id=event_id,
-        value=collected,
-        currency="NGN",
-        order_id=order_id,
-        action_source="physical_store",
-        custom_data={
-            "payment_type": "cash_on_delivery",
-            "otp_verified": True,
-            "rider_phone": payload.rider_phone
-        }
-    )
-    
-    config = _ATTRIBUTION_CACHE.get(payload.user_id, {})
-    capi_result = await execute_meta_capi_dispatch(
-        config.get("meta_pixel_id", "182940192837461"),
-        config.get("meta_capi_token", "EAABmockTokenForMetaCapi928374619"),
-        capi_event
-    )
-
-    return {
-        "status": "success",
-        "order_id": order_id,
-        "delivery_status": "otp_verified_paid",
-        "collected_amount": collected,
-        "verified_at": verified_at,
-        "capi_dispatched": True,
-        "capi_result": capi_result,
-        "message": f"Cash collection of ₦{collected:,.2f} confirmed by OTP {payload.otp_code}. CAPI Purchase event synced."
-    }
+    # No delivery codes are issued or stored yet, so a code can't be checked.
+    # Accepting any 4 digits would record unpaid orders as paid.
+    raise HTTPException(status_code=501, detail="Delivery code confirmation isn't available yet.")
 
 @router.post("/sandbox/simulate-journey")
 async def simulate_attribution_journey(payload: SimulateJourneyRequest):

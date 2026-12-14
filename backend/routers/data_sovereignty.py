@@ -11,6 +11,19 @@ from datetime import datetime
 import uuid, json, hashlib, csv, io, socket, time, logging
 
 from database.models import User, Lead, Activity
+from sqlalchemy import text as _sql_text
+
+
+def _user_leads(db: Session, user_id: str) -> List[Lead]:
+    """Leads in workspaces this user owns or is an active member of; never anyone else's."""
+    rows = db.execute(_sql_text(
+        'SELECT id FROM "Workspace" WHERE "ownerId" = :uid '
+        'UNION SELECT "workspaceId" FROM "WorkspaceMember" WHERE "userId" = :uid AND status = \'active\''
+    ), {"uid": user_id}).fetchall()
+    workspace_ids = [r[0] for r in rows]
+    if not workspace_ids:
+        return []
+    return db.query(Lead).filter(Lead.workspace_id.in_(workspace_ids)).all()
 
 logger = logging.getLogger("data_sovereignty")
 # Server-to-server only: these routes trust user ids in the request and some make outbound probes
@@ -224,7 +237,7 @@ def export_growth_dna_json(user_id: str, db: Session = Depends(get_db)):
     Anti-Lock-In Export: Bundles entire business intelligence, CRM leads, pipeline stages,
     and settings into an open, portable JSON schema.
     """
-    leads = db.query(Lead).all()
+    leads = _user_leads(db, user_id)
     leads_payload = []
     for l in leads:
         leads_payload.append({
@@ -289,7 +302,7 @@ def export_leads_csv(user_id: str, db: Session = Depends(get_db)):
     """
     Exports all CRM contacts as a standard RFC-4180 CSV for immediate import into any spreadsheet or open CRM.
     """
-    leads = db.query(Lead).all()
+    leads = _user_leads(db, user_id)
 
     output = io.StringIO()
     writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL)
@@ -338,7 +351,7 @@ def export_duckdb_portable_sql(user_id: str, db: Session = Depends(get_db)):
     Generates a portable SQL script (DDL + INSERT statements) compatible with DuckDB and SQLite
     enabling zero-latency local queries and sovereign offline analysis.
     """
-    leads = db.query(Lead).all()
+    leads = _user_leads(db, user_id)
 
     lines = [
         "-- ─────────────────────────────────────────────────────────────",
