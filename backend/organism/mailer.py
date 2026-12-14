@@ -1,49 +1,86 @@
 """
-BIZIT Sovereign Email Engine — powered by SendGrid
-Sends real autonomous outreach emails to unclaimed business owners.
+BIZIT Sovereign Email Engine.
+Sends real emails through SMTP (e.g. Zoho Mail / ZeptoMail) or SendGrid.
+
+Provider: EMAIL_PROVIDER=smtp|sendgrid. If unset, SMTP is used when SMTP_HOST is set, otherwise
+SendGrid when SENDGRID_API_KEY is set. Sender: EMAIL_FROM_ADDRESS / EMAIL_FROM_NAME (the old
+SENDGRID_FROM_* names still work). With Zoho the sender must be the SMTP mailbox or a verified domain.
 """
 import os
+import ssl
 import logging
-from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import Mail, From, To, Subject, HtmlContent
+import smtplib
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
 
 logger = logging.getLogger("organism.mailer")
 
 SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY")
-FROM_EMAIL = os.getenv("SENDGRID_FROM_EMAIL", "organism@bizit.co")
-FROM_NAME = os.getenv("SENDGRID_FROM_NAME", "BIZIT Organism")
+SMTP_HOST = os.getenv("SMTP_HOST")
+SMTP_PORT = int(os.getenv("SMTP_PORT") or 465)
+SMTP_USER = os.getenv("SMTP_USER")
+SMTP_PASS = os.getenv("SMTP_PASS")
+# true = implicit TLS (port 465); false = STARTTLS (port 587)
+SMTP_SECURE = (os.getenv("SMTP_SECURE") or ("true" if SMTP_PORT == 465 else "false")).lower() in ("1", "true", "yes")
+EMAIL_PROVIDER = (os.getenv("EMAIL_PROVIDER") or ("smtp" if SMTP_HOST else "sendgrid" if SENDGRID_API_KEY else "")).lower()
+FROM_EMAIL = os.getenv("EMAIL_FROM_ADDRESS") or os.getenv("SENDGRID_FROM_EMAIL") or SMTP_USER or "organism@bizit.co"
+FROM_NAME = os.getenv("EMAIL_FROM_NAME") or os.getenv("SENDGRID_FROM_NAME") or "MoniGrot"
 
 BASE_URL = os.getenv("BIZIT_BASE_URL", "http://localhost:3003")
 
 
-def send_transactional_email(to_email: str, subject: str, html_body: str, from_name: str = None) -> bool:
-    """
-    Physically sends a transactional email via SendGrid. Returns True on success, False on failure.
-    """
+def _send_smtp(to_email: str, subject: str, html_body: str, from_name: str) -> bool:
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASS):
+        logger.warning("📧 [MAILER] SMTP is not fully configured. Email not sent.")
+        return False
+    msg = EmailMessage()
+    msg["From"] = formataddr((from_name, FROM_EMAIL))
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg["Message-ID"] = make_msgid(domain=FROM_EMAIL.split("@")[-1])
+    msg.set_content("This message is best viewed in an email app that shows HTML.")
+    msg.add_alternative(html_body, subtype="html")
+    context = ssl.create_default_context()
+    if SMTP_SECURE:
+        server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20, context=context)
+    else:
+        server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20)
+    with server:
+        if not SMTP_SECURE:
+            server.starttls(context=context)
+        server.login(SMTP_USER, SMTP_PASS)
+        server.send_message(msg)
+    return True
+
+
+def _send_sendgrid(to_email: str, subject: str, html_body: str, from_name: str) -> bool:
     if not SENDGRID_API_KEY:
         logger.warning("📧 [MAILER] No SendGrid API key found. Email not sent.")
         return False
+    from sendgrid import SendGridAPIClient
+    from sendgrid.helpers.mail import Mail
+    message = Mail(from_email=(FROM_EMAIL, from_name), to_emails=to_email, subject=subject, html_content=html_body)
+    response = SendGridAPIClient(SENDGRID_API_KEY).send(message)
+    if response.status_code in (200, 202):
+        return True
+    logger.error(f"📧 [MAILER] ❌ SendGrid responded with {response.status_code}")
+    return False
 
+
+def send_transactional_email(to_email: str, subject: str, html_body: str, from_name: str = None) -> bool:
+    """Physically sends one email through the configured provider. Returns True on success."""
+    sender = from_name or FROM_NAME
+    if EMAIL_PROVIDER not in ("smtp", "sendgrid"):
+        logger.warning("📧 [MAILER] No email provider configured. Email not sent.")
+        return False
     try:
-        message = Mail(
-            from_email=(FROM_EMAIL, from_name or FROM_NAME),
-            to_emails=to_email,
-            subject=subject,
-            html_content=html_body
-        )
-
-        sg = SendGridAPIClient(SENDGRID_API_KEY)
-        response = sg.send(message)
-
-        if response.status_code in (200, 202):
-            logger.info(f"📧 [MAILER] ✅ Email sent to {to_email} (status {response.status_code})")
-            return True
-        else:
-            logger.error(f"📧 [MAILER] ❌ SendGrid responded with {response.status_code}: {response.body}")
-            return False
-
+        ok = (_send_smtp if EMAIL_PROVIDER == "smtp" else _send_sendgrid)(to_email, subject, html_body, sender)
+        if ok:
+            logger.info(f"📧 [MAILER] ✅ Email sent via {EMAIL_PROVIDER}")
+        return ok
     except Exception as e:
-        logger.error(f"📧 [MAILER] ❌ Failed to send email: {e}")
+        # Never log credentials or the recipient's address; the exception type and SMTP code are enough.
+        logger.error(f"📧 [MAILER] ❌ Failed to send email via {EMAIL_PROVIDER}: {type(e).__name__}: {str(e)[:200]}")
         return False
 
 
