@@ -34,7 +34,8 @@ KillSignal=SIGTERM
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+# tmpfs, not true: asyncpg probes ~/.postgresql for SSL files and a denied home made every DB connect fail.
+ProtectHome=tmpfs
 ReadWritePaths=/var/www/executive-service /var/lib/monigrot-executive
 ProtectKernelTunables=true
 ProtectKernelModules=true
