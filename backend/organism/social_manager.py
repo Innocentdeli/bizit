@@ -9,7 +9,7 @@ from database.models import Business, SocialPost, OrganismActivity
 from cognitive_kernel.gemini_client import GeminiClient
 
 logger = logging.getLogger(__name__)
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 async def run_social_cycle():
     """

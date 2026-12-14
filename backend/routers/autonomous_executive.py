@@ -8,7 +8,7 @@ import time
 import uuid
 
 router = APIRouter()
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 @router.post("/process-market-signals")
 async def process_market_signals(background_tasks: BackgroundTasks = None, db: Session = Depends(get_db)):

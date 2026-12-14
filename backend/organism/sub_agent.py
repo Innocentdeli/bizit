@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from database.models import Business, CustomerInquiry, OrganismActivity, Review, Appointment
 from cognitive_kernel.gemini_client import GeminiClient
 
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 logger = logging.getLogger(__name__)
 

@@ -130,7 +130,7 @@ def update_inquiry_status(
 from cognitive_kernel.gemini_client import GeminiClient
 import random
 
-gemini_subagent = GeminiClient(model_name="gemini-2.5-flash")
+gemini_subagent = GeminiClient()
 
 class SubAgentSimulateRequest(BaseModel):
     business_id: str = "default"

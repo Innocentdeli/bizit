@@ -106,7 +106,7 @@ async def auto_queue_growth_loop(
                 # Try Gemini copy generation
                 try:
                     from cognitive_kernel.gemini_client import GeminiClient
-                    gemini = GeminiClient(model_name="gemini-2.5-flash")
+                    gemini = GeminiClient()
                     if gemini.api_key:
                         prompt = (
                             "You are a growth copywriter writing as {} ({}). "

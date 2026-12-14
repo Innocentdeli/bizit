@@ -21,7 +21,7 @@ logger = logging.getLogger("marketing_os")
 # server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts).
 router = APIRouter(dependencies=[Depends(require_internal_caller)])
 Base = declarative_base()
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 CREATIVE_APPROVAL_SCORE_THRESHOLD = 75
 
 class MarketingProjectDB(Base):

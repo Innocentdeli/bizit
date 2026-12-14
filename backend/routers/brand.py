@@ -112,7 +112,7 @@ async def extract_brand_dna(req: ExtractDNARequest, db: Session = Depends(get_db
     dna_result = None
     try:
         from cognitive_kernel.gemini_client import GeminiClient
-        gemini = GeminiClient(model_name="gemini-2.5-flash")
+        gemini = GeminiClient()
         if gemini.api_key:
             prompt = (
                 f"You are the DIMA Chief Brand Architect. Synthesize the complete Brand DNA for:\n"
@@ -242,7 +242,7 @@ async def generate_copy(req: GenerateCopyRequest, db: Session = Depends(get_db))
     ai_success = False
     try:
         from cognitive_kernel.gemini_client import GeminiClient
-        gemini = GeminiClient(model_name="gemini-2.5-flash")
+        gemini = GeminiClient()
         if gemini.api_key:
             if req.channel == "email":
                 prompt = (

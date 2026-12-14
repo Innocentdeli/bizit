@@ -8,7 +8,7 @@ import uuid
 from cognitive_kernel.gemini_client import GeminiClient
 
 router = APIRouter()
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 class ConveneRequest(BaseModel):
     topic: str

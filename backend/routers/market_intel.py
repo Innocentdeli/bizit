@@ -7,7 +7,7 @@ from database.models import Business, Lead
 from cognitive_kernel.gemini_client import GeminiClient
 
 router = APIRouter()
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 @router.get("/snapshot")
 def get_market_snapshot(

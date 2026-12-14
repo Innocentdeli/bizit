@@ -22,7 +22,7 @@ logger = logging.getLogger("marketing_network")
 # web server calls them with X-Internal-Secret (dima/src/lib/pulse-internal.ts) after checking the
 # signed-in user.
 router = APIRouter(dependencies=[Depends(require_internal_caller)])
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 
 Base = declarative_base()
 

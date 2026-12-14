@@ -32,7 +32,7 @@ import uuid
 
 logger = logging.getLogger("organism.worker")
 
-gemini = GeminiClient(model_name="gemini-2.5-flash")
+gemini = GeminiClient()
 crawler = GhostCrawler(gemini_client=gemini)
 
 

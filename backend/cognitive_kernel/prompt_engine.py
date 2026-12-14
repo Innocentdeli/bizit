@@ -60,7 +60,7 @@ class PromptEngine:
             from cognitive_kernel.gemini_client import GeminiClient
             client = GeminiClient(
                 api_key=config.get("gemini.api_key"),
-                model_name=config.get("gemini.model", "gemini-3-pro-preview")
+                model_name=config.get("gemini.model")
             )
             system_instr = f"You are {agent_role}, a sovereign BIZIT orchestrator. Output Thought Process + JSON Decision."
             return await client.generate_reasoning(prompt, system_instruction=system_instr, thinking_level=level)

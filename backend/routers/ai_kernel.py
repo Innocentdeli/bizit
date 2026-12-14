@@ -4,7 +4,7 @@ from typing import List, Optional, Dict, Any
 from cognitive_kernel.gemini_client import GeminiClient
 
 router = APIRouter()
-client = GeminiClient(model_name="gemini-2.5-flash")
+client = GeminiClient()
 
 class ChatRequest(BaseModel):
     query: str
