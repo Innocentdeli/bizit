@@ -133,6 +133,7 @@ services:
       - PORT=3001
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - PLATFORM_ADMIN_EMAILS=${PLATFORM_ADMIN_EMAILS:-}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-bizit}
       - PULSE_INTERNAL_SECRET=${PULSE_INTERNAL_SECRET:?set PULSE_INTERNAL_SECRET (shared with the web app and engine)}
     restart: always

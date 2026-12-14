@@ -1,3 +1,5 @@
+import { APP_GUARD } from '@nestjs/core';
+import { InternalSecretGuard } from './common/internal-secret.guard';
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -39,6 +41,6 @@ import { MarketplaceModule } from './marketplace/marketplace.module';
 
 
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_GUARD, useClass: InternalSecretGuard }],
 })
 export class AppModule {}

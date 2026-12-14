@@ -1,3 +1,4 @@
+import { Public } from '../common/internal-secret.guard';
 import {
   Controller, Get, Post, Body, Param, Req, Headers,
   HttpCode, Logger,
@@ -71,6 +72,7 @@ export class BillingController {
 
   // ─── Webhooks ─────────────────────────────────────────────────────────────────
 
+  @Public() // provider webhook: verified by its Stripe signature
   @Post('webhook/stripe')
   @HttpCode(200)
   async stripeWebhook(
@@ -81,6 +83,7 @@ export class BillingController {
     return this.billingService.handleStripeWebhook(raw, sig);
   }
 
+  @Public() // provider webhook: verified by its Paystack signature
   @Post('webhook/paystack')
   @HttpCode(200)
   async paystackWebhook(
@@ -91,6 +94,7 @@ export class BillingController {
     return this.billingService.handlePaystackWebhook(raw, hash);
   }
 
+  @Public() // provider webhook: verified by its Flutterwave hash
   @Post('webhook/flutterwave')
   @HttpCode(200)
   async flutterwaveWebhook(
