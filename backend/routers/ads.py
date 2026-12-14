@@ -291,7 +291,7 @@ async def deploy_meta_campaign(req: DeployMetaRequest, background_tasks: Backgro
             adset_data = adset_resp.json()
             platform_adset_id = adset_data.get("id")
 
-            # 3. Create Ad with DIMA generated copy & creative assets
+            # 3. Create Ad with Grot-generated copy & creative assets
             platform_ad_id = None
             page_id = req.page_id
             if not page_id:
@@ -684,7 +684,7 @@ async def get_deployments(project_id: str):
 @router.post("/throttle")
 async def throttle_campaign_budget(req: ThrottleRequest):
     """
-    DIMA's autonomous CPA guard.
+    Grot's autonomous CPA guard.
     Called automatically when live CPA > target_cac.
     Reduces daily budget by calling the platform API directly.
     """

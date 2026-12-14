@@ -13,7 +13,7 @@ gemini = GeminiClient()
 class ConveneRequest(BaseModel):
     topic: str
     specialization: Optional[str] = "strategy"
-    business_name: Optional[str] = "Dima Enterprise"
+    business_name: Optional[str] = "Your business"
     category: Optional[str] = "general"
     growth_goal: Optional[str] = "growth"
 
@@ -83,7 +83,7 @@ async def convene_boardroom(req: ConveneRequest):
     """
     proposal_id = f"PROP_{int(time.time())}"
     topic = req.topic.strip()
-    biz_name = req.business_name or "Dima Enterprise"
+    biz_name = req.business_name or "Your business"
     category = req.category or "Growth Commerce"
 
     # 1. AUCTION PHASE (Internal Bidding)

@@ -361,7 +361,7 @@ def get_category_consensus_weights(category: str, db: Session = Depends(get_db))
         "totalContributingNodes": 0,
         "totalAggregatedSamples": 0,
         "weights": genesis_weights,
-        "consensusHash": f"0x{hashlib.sha256(f'dima_genesis_{cat_lower}'.encode('utf-8')).hexdigest()}",
+        "consensusHash": f"0x{hashlib.sha256(f'monigrot_genesis_{cat_lower}'.encode('utf-8')).hexdigest()}",
         "status": "GENESIS_BASELINE",
         "message": "Awaiting first multi-node federated epoch aggregation.",
     }

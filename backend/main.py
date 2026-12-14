@@ -112,7 +112,7 @@ app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 app.include_router(admin.router, prefix="/admin", tags=["Platform Admin"])
 app.include_router(boardroom.router, prefix="/boardroom", tags=["🏛️ Autonomous Boardroom"])
 
-# ── Dima Dynamic Marketing OS — 5 Pillar Routers ──────────────────────────────
+# ── MoniGrot Dynamic Marketing OS — 5 Pillar Routers ──────────────────────────────
 app.include_router(brand.router, prefix="/brand", tags=["🧬 Brand Intelligence"])
 app.include_router(growth_loop.router, prefix="/growth-loop", tags=["⚡ Growth Loop Engine"])
 app.include_router(scale_mode.router, prefix="/scale-mode", tags=["🎯 Adaptive Scale Mode"])

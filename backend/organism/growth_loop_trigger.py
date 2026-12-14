@@ -4,7 +4,7 @@ growth_loop_trigger.py
 Autonomous Growth Loop auto-queuer.
 Called by the Organism SURGE cycle when a new SurgePricingEvent is created.
 
-This is the missing link that makes Dima truly autonomous:
+This is the missing link that makes Grot truly autonomous:
   SURGE detected ? auto-generate campaign + sequence ? queue in Execution Hub
   WITHOUT any human clicking.
 """

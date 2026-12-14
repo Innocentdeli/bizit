@@ -679,7 +679,7 @@ model RetentionSequence {
 }
 
 // ─── Marketplace Intelligence ─────────────────────────────────────────────────
-// Backs the dima "Marketplace" portal (KPIs, acquisition/GMV trends, liquidity,
+// Backs the web app's "Marketplace" portal (KPIs, acquisition/GMV trends, liquidity,
 // geographic spread, cohort retention, trust metrics). Vendor onboarding funnel
 // reuses the existing Funnel/FunnelStep models; referral performance reuses the
 // existing ReferralLink model (see MarketplaceOrder.referralCode below).

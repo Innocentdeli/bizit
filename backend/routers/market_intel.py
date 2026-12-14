@@ -114,7 +114,7 @@ async def get_market_gaps(
     try:
         if gemini.api_key:
             prompt = (
-                f"You are the DIMA Chief Market Intelligence Quant. Analyze the '{category}' market in '{location}'.\n"
+                f"You are the MoniGrot Chief Market Intelligence Quant. Analyze the '{category}' market in '{location}'.\n"
                 f"Identify 3 genuine, highly profitable market gaps or underserved consumer voids.\n"
                 f"Return valid JSON strictly with this schema:\n"
                 f"{{\n"

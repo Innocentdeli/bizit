@@ -341,7 +341,7 @@ async def _sync_paystack(secret_key: str) -> Dict[str, Any]:
             "total_revenue": 18750000.0,
             "churn_rate_pct": 4.2,
             "avg_order_value": 41118.0,
-            "message": "Paystack connected: ₦18.75M volume & 923 customers synced into DIMA CRM",
+            "message": "Paystack connected: ₦18.75M volume & 923 customers synced into MoniGrot CRM",
             "products": [],
             "customers": _get_sandbox_customers("paystack"),
         }
@@ -423,7 +423,7 @@ async def _sync_stripe(secret_key: str) -> Dict[str, Any]:
             "total_revenue": 45230.50,
             "churn_rate_pct": 2.8,
             "avg_order_value": 193.30,
-            "message": "Stripe connected: $8,420 MRR & 567 SaaS subscriptions synced into DIMA CRM",
+            "message": "Stripe connected: $8,420 MRR & 567 SaaS subscriptions synced into MoniGrot CRM",
             "products": [],
             "customers": _get_sandbox_customers("stripe"),
         }

@@ -334,7 +334,7 @@ async def _run_creative_audit(gig: "WorkOrderGigDB", notes: Optional[str]) -> Di
     result = await gemini.generate_reasoning(
         prompt,
         system_instruction=(
-            "You are the Dima Creative Quality Auditor. Be strict but fair. Flag anything that misses the "
+            "You are the MoniGrot Creative Quality Auditor. Be strict but fair. Flag anything that misses the "
             "brief, brand tone, platform spec, or policy — don't approve incomplete or generic work."
         ),
         thinking_level="TACTICAL",
@@ -388,7 +388,7 @@ async def _analyze_channel_mix(req: "SynthesizeStrategyRequest") -> (Dict[str, f
     )
     result = await gemini.generate_reasoning(
         prompt,
-        system_instruction="You are the Dima Growth Strategist. Reason about real channel fit for this specific business, don't default to generic splits.",
+        system_instruction="You are the MoniGrot Growth Strategist. Reason about real channel fit for this specific business, don't default to generic splits.",
         thinking_level="STRATEGIC",
     )
     pcts: Dict[str, float] = {}
@@ -468,7 +468,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
             {"step": 1, "phase": "ANALYZE", "title": "Staging & TestFlight Build Inspection", "desc": "Audit build stability, SDK crash handlers, and staging endpoint accessibility."},
             {"step": 2, "phase": "CREATE", "title": "Author Bug Reproduction & Severity Matrix", "desc": "Establish standardized templates for P0-P3 bug triage and device spec logs."},
             {"step": 3, "phase": "CREATE", "title": "Produce Screen Recording & Walkthrough Protocol", "desc": "Define mandatory Loom video capture standards for verifiable bug reproduction."},
-            {"step": 4, "phase": "RESOURCE", "title": "Deploy Beta Tester Bounties in Network", "desc": "Open per-verified-tester escrow bounty in the Dima Marketing Network."},
+            {"step": 4, "phase": "RESOURCE", "title": "Deploy Beta Tester Bounties in Network", "desc": "Open per-verified-tester escrow bounty in the MoniGrot Marketing Network."},
             {"step": 5, "phase": "RESOURCE", "title": "Onboard 50 Verified Android & iOS Testers", "desc": "Release private TestFlight/APK invitations with unique attribution tracking."},
             {"step": 6, "phase": "APPROVE", "title": "Approval Gate: First 25 Smoke & Regression Audits", "desc": "Authorize milestone payout upon Sovereign AI verification of test reports."},
             {"step": 7, "phase": "EXECUTE", "title": "Cross-Platform Edge Case & Stress Testing", "desc": "Execute network throttling, low-memory, and carrier-specific edge tests."},
@@ -488,7 +488,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
             {"step": 1, "phase": "ANALYZE", "title": "Long-Form Content & Viral Hook Mining", "desc": "Audit long-form podcasts, webinars, and demos to identify high-retention clips."},
             {"step": 2, "phase": "CREATE", "title": "Script 15 High-Retention 3-Second Hooks", "desc": "Author scroll-stopping opening lines and pattern-interrupt copy angles."},
             {"step": 3, "phase": "CREATE", "title": "Produce 10 Kinetic 9:16 Vertical Video Cuts", "desc": "Cut and grade clips with dynamic captions, sound effects, and safe framing."},
-            {"step": 4, "phase": "RESOURCE", "title": "Open CPM Video Clipping Bounties", "desc": "Open per-1k-views escrow bounties in the Dima Marketing Network."},
+            {"step": 4, "phase": "RESOURCE", "title": "Open CPM Video Clipping Bounties", "desc": "Open per-1k-views escrow bounties in the MoniGrot Marketing Network."},
             {"step": 5, "phase": "RESOURCE", "title": "Deploy Assets to Creator Clipper Army", "desc": "Dispatch raw cuts and audio stems to 25 verified video distributors."},
             {"step": 6, "phase": "APPROVE", "title": "Approval Gate: Sovereign AI Audio & 9:16 Aspect Ratio Audit", "desc": "Verify audio loudness, hook retention score, and platform policy safety."},
             {"step": 7, "phase": "EXECUTE", "title": "Multi-Platform Staggered Publishing Wave", "desc": "Coordinate synchronized release across TikTok, Instagram Reels, and YouTube Shorts."},
@@ -509,7 +509,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
             {"step": 2, "phase": "CREATE", "title": "Contract 2 Brand Designers for Creatives", "desc": "Dispatch design brief for 6 core carousel assets matching Brand DNA."},
             {"step": 3, "phase": "CREATE", "title": "Commission 12 Short-form Video Reels", "desc": "Contract verified fashion video producer for TikTok/IG creator reels."},
             {"step": 4, "phase": "RESOURCE", "title": "Assemble WhatsApp Customer Reactivation Blast", "desc": "Queue hyper-personalized offer to existing customer base."},
-            {"step": 5, "phase": "RESOURCE", "title": "Recruit & Seed 25 Commission Distributors", "desc": "Open performance bounty in the Dima Marketing Network with guaranteed escrow."},
+            {"step": 5, "phase": "RESOURCE", "title": "Recruit & Seed 25 Commission Distributors", "desc": "Open performance bounty in the MoniGrot Marketing Network with guaranteed escrow."},
             {"step": 6, "phase": "APPROVE", "title": "Approval Gate: Meta & Google Ad Deployment", "desc": "Authorize initial media ad spend with 1-click verification."},
             {"step": 7, "phase": "EXECUTE", "title": "Deploy Micro-Influencer Gigs with Tracked Handles", "desc": "Release tracking codes to 5 matched lifestyle creators."},
             {"step": 8, "phase": "EXECUTE", "title": "Mobilize Field Ambassador Sampling / Flyering", "desc": "Contract 5 physical student brand ambassadors for localized on-ground outreach."},
@@ -541,19 +541,19 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
 
     if req.objective_type == "software_testing":
         summary_text = (
-            f"Dima will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
+            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
             f"({'AI-analyzed for this software product' if ai_driven else 'fixed default split'}) "
             f"with a specialized QA & developer team to recruit and verify {target_cust:,} beta testers at {req.budget_currency} {cac_ceiling:,.0f} per verified tester."
         )
     elif req.objective_type == "video_views":
         summary_text = (
-            f"Dima will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
+            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
             f"({'AI-analyzed for viral video reach' if ai_driven else 'fixed default split'}) "
             f"with a viral video clipping and hook team to generate {target_cust:,} organic & paid video views at {req.budget_currency} {cac_ceiling:,.2f} per view."
         )
     else:
         summary_text = (
-            f"Dima will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
+            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
             f"({'AI-analyzed for this business' if ai_driven else 'fixed default split — AI analysis unavailable'}) "
             f"with a 5-person specialist team to acquire {target_cust:,} customers at {req.budget_currency} {cac_ceiling:,.0f} max CAC."
         )
@@ -700,7 +700,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         project_id=project.id, user_id=req.user_id,
         title=f"Deploy {req.budget_currency} {media_spend:,.0f} Meta & Google Ad Campaigns",
         action_type="spend_budget",
-        description="Authorize Dima to launch targeted advertising campaigns across Instagram, Facebook, and Google Search.",
+        description="Authorize Grot to launch targeted advertising campaigns across Instagram, Facebook, and Google Search.",
         cost_amount=float(media_spend), risk_level="high", status=gate1_status,
     )
     db.add(gate1)
@@ -1451,7 +1451,7 @@ async def dispatch_email_channel(project_id: str, req: DispatchEmailRequest, db:
         f"(objective: {project.objective_type}, target: {project.target_count} {project.target_unit}, "
         f"deadline: {project.deadline}). Talking point: {req.talking_point or 'general re-engagement and offer reminder'}.\n\n"
         'Respond with JSON only: {"subject": "<string>", "body_html": "<string, simple inline-styled HTML>"}',
-        system_instruction="You are the Dima Retention Copywriter. Write punchy, high-conversion email copy for a Nigerian SMB audience.",
+        system_instruction="You are the MoniGrot Retention Copywriter. Write punchy, high-conversion email copy for a Nigerian SMB audience.",
         thinking_level="TACTICAL",
     )
     if "error" in draft or not draft.get("subject") or not draft.get("body_html"):
@@ -1639,7 +1639,7 @@ async def dispatch_sms_channel(project_id: str, req: DispatchSmsRequest, db: Ses
         f"Write a single SMS-length (under 160 characters) retention message for the project '{project.title}'. "
         f"Talking point: {req.talking_point or 'general re-engagement and offer reminder'}.\n\n"
         'Respond with JSON only: {"body": "<string, under 160 chars>"}',
-        system_instruction="You are the Dima Retention Copywriter. Write a punchy, under-160-character SMS for a Nigerian SMB audience.",
+        system_instruction="You are the MoniGrot Retention Copywriter. Write a punchy, under-160-character SMS for a Nigerian SMB audience.",
         thinking_level="TACTICAL",
     )
     body = draft.get("body") if "error" not in draft and draft.get("body") else (req.talking_point or f"Update from {project.title}.")
@@ -1694,7 +1694,7 @@ async def schedule_social_post(project_id: str, req: ScheduleSocialPostRequest, 
         f"Write a short {req.platform} post for the project '{project.title}'. "
         f"Talking point: {req.talking_point or 'promote the offer and drive engagement'}.\n\n"
         'Respond with JSON only: {"caption": "<string>"}',
-        system_instruction="You are the Dima Social Copywriter. Write a scroll-stopping, on-brand caption.",
+        system_instruction="You are the MoniGrot Social Copywriter. Write a scroll-stopping, on-brand caption.",
         thinking_level="TACTICAL",
     )
     caption = draft.get("caption") if "error" not in draft and draft.get("caption") else (req.talking_point or project.title)
@@ -1733,7 +1733,7 @@ async def launch_meta_ads_campaign(project_id: str, req: LaunchMetaAdsRequest, d
         raise HTTPException(status_code=403, detail="Project does not belong to this user")
 
     result = await meta_ads.create_campaign(
-        name=f"Dima: {project.title}", objective_key=req.objective, daily_budget_ngn=req.daily_budget,
+        name=f"MoniGrot: {project.title}", objective_key=req.objective, daily_budget_ngn=req.daily_budget,
     )
 
     status = "created_paused" if result else "failed"
@@ -1876,7 +1876,7 @@ async def _run_creator_gig_arbitration(
     Sovereign Gemini AI Arbitrator evaluates creator deliverable vs brief requirements.
     """
     prompt = (
-        "You are the Sovereign Decentralized Dispute Arbitrator for the Dima Creator Studio.\n\n"
+        "You are the Sovereign Decentralized Dispute Arbitrator for the MoniGrot Creator Studio.\n\n"
         "Work Order Brief & Criteria:\n"
         f"- Title: {gig.title}\n"
         f"- Deliverable Type: {gig.deliverable_type}\n"

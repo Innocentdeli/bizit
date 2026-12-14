@@ -1,8 +1,8 @@
 @echo off
-title Dima Autonomous Marketing OS Launcher
+title MoniGrot Autonomous Marketing OS Launcher
 color 0b
 echo ================================================================
-echo      DIMA AUTONOMOUS MARKETING OPERATING SYSTEM (MARKETING OS)
+echo      MoniGrot AUTONOMOUS MARKETING OPERATING SYSTEM (MARKETING OS)
 echo ================================================================
 echo.
 
@@ -14,11 +14,11 @@ if %ERRORLEVEL% NEQ 0 (
 
 echo.
 echo [2/3] Launching FastAPI Backend on http://localhost:8002...
-start "Dima Backend API (Port 8002)" cmd /k "cd /d %~dp0backend && python main.py"
+start "MoniGrot Backend API (Port 8002)" cmd /k "cd /d %~dp0backend && python main.py"
 
 echo.
 echo [3/3] Launching Next.js Frontend on http://localhost:3000...
-start "Dima Frontend Portal (Port 3000)" cmd /k "cd /d %~dp0dima && npm run dev"
+start "MoniGrot Frontend Portal (Port 3000)" cmd /k "cd /d %~dp0dima && npm run dev"
 
 echo.
 echo ================================================================

@@ -11,7 +11,7 @@ from database.database import SessionLocal
 
 def _talent(name, role, scores, reliability=95.0, conversion=90.0):
     return WorkforceTalentDB(
-        name=name, email=f"{name.lower().replace(' ', '.')}@test.dima",
+        name=name, email=f"{name.lower().replace(' ', '.')}@test.monigrot",
         role=role, capability_scores=json.dumps(scores),
         reliability_score=reliability, conversion_rating=conversion,
     )

@@ -1,4 +1,4 @@
-Here is a step-by-step practical case study demonstrating how a real business uses **Dima** end-to-end.
+Here is a step-by-step practical case study demonstrating how a real business uses **MoniGrot** end-to-end.
 
 ---
 
@@ -14,9 +14,9 @@ Here is a step-by-step practical case study demonstrating how a real business us
 
 The founder opens **[Market Intel (`/portal/market-intel`)](http://localhost:3000/portal/market-intel)**:
 
-1. **The Signal:** Dima’s real-time radar flags a **+47% search surge** for *"Commercial Solar Lease for Hospitals & Clinics"*.
-2. **The Gap Card:** Dima identifies a **Pricing & Service Gap**: *Competitors quote upfront payment only; no vendor offers 24-month payment structures.*
-3. **Action:** The founder clicks **`Deploy Gap Capture`**. Dima immediately queues an opportunity response payload to the AI Kernel.
+1. **The Signal:** MoniGrot’s real-time radar flags a **+47% search surge** for *"Commercial Solar Lease for Hospitals & Clinics"*.
+2. **The Gap Card:** MoniGrot identifies a **Pricing & Service Gap**: *Competitors quote upfront payment only; no vendor offers 24-month payment structures.*
+3. **Action:** The founder clicks **`Deploy Gap Capture`**. MoniGrot immediately queues an opportunity response payload to the AI Kernel.
 
 ---
 
@@ -38,7 +38,7 @@ Next, they open **[Growth Simulator (`/portal/growth-simulator`)](http://localho
 
 ## 📅 Day 1 — 01:00 PM: Generating the Marketing Stack
 
-The founder opens **[12 Growth Engines (`/portal/growth-engine`)](http://localhost:3000/portal/growth-engine)**. Instead of hiring an agency for 3 weeks, Dima generates:
+The founder opens **[12 Growth Engines (`/portal/growth-engine`)](http://localhost:3000/portal/growth-engine)**. Instead of hiring an agency for 3 weeks, MoniGrot generates:
 
 1. **Psychology & Positioning Engine:**
    * *Core Fear:* *"A 10-minute power outage during a surgical procedure destroys clinic reputation."*
@@ -71,11 +71,11 @@ The founder deploys the campaign in minutes:
 
 ## 📅 Days 2 to 30: Autonomous Operations at Work
 
-While the team focuses on client installations, Dima operates 24/7 in the background:
+While the team focuses on client installations, MoniGrot operates 24/7 in the background:
 
 1. **[CRM & Inbound (`/portal/crm`)](http://localhost:3000/portal/crm):**
    * High-intent inquiries appear automatically on the Kanban board.
-   * Dima’s AI auto-replies to inquiries within 45 seconds, asking for the facility's monthly diesel spend and daily kWh usage.
+   * MoniGrot’s AI auto-replies to inquiries within 45 seconds, asking for the facility's monthly diesel spend and daily kWh usage.
    * 18 hospital administrators book site visits directly via the **Appointments Panel**.
 2. **[24/7 Organism Feed (`/portal/organism`)](http://localhost:3000/portal/organism):**
    * Automatically enriches incoming clinic leads with company size and location data.
@@ -104,9 +104,9 @@ Market Ranking Score:   154 / 170  -->  "Elite (Top 1%)"
 
 ### 💡 The Takeaway
 
-Without Dima, *Apex Solar* would have needed:
+Without MoniGrot, *Apex Solar* would have needed:
 * An agency retainer ($3,000/mo)
 * A copywriter, ad manager, and CRM specialist
 * 4-6 weeks of back-and-forth meetings
 
-With **Dima**, the entire cycle—from **market signal detection** and **boardroom strategy** to **asset generation**, **ad execution**, and **autonomous lead qualification**—is handled in one unified operating system.
+With **MoniGrot**, the entire cycle—from **market signal detection** and **boardroom strategy** to **asset generation**, **ad execution**, and **autonomous lead qualification**—is handled in one unified operating system.

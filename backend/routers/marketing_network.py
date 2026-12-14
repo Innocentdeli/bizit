@@ -1592,7 +1592,7 @@ async def _run_proof_audit(bounty: CampaignBountyDB, proof_url: str, notes: Opti
     try:
         result = await gemini.generate_reasoning(
             prompt,
-            system_instruction="You are the Dima Bounty Quality Auditor. Evaluate submitted proof of work strictly and objectively.",
+            system_instruction="You are the MoniGrot Bounty Quality Auditor. Evaluate submitted proof of work strictly and objectively.",
             thinking_level="TACTICAL",
         )
         if "error" in result:
@@ -1740,7 +1740,7 @@ async def _run_dispute_arbitration(
     Sovereign Gemini AI Arbitrator reviews merchant rejection vs contributor proof.
     """
     prompt = (
-        "You are the Sovereign Decentralized Dispute Arbitrator for the Dima Commercial Network.\n\n"
+        "You are the Sovereign Decentralized Dispute Arbitrator for the MoniGrot Commercial Network.\n\n"
         "Bounty Acceptance Criteria:\n"
         f"- Title: {bounty.title}\n"
         f"- Category: {bounty.category}\n"
@@ -1877,7 +1877,7 @@ def _dispatch_enterprise_webhook(event_type: str, bounty: CampaignBountyDB, payl
 
     import urllib.request
     platform = (bounty.webhook_platform or "slack").lower()
-    title = payload.get("title", f"[Dima Alert] {bounty.title}")
+    title = payload.get("title", f"[MoniGrot Alert] {bounty.title}")
     desc = payload.get("description", "")
     details = payload.get("details", "")
 
@@ -1895,7 +1895,7 @@ def _dispatch_enterprise_webhook(event_type: str, bounty: CampaignBountyDB, payl
                         {"name": "Event", "value": event_type.replace("_", " ").title(), "inline": True},
                         {"name": "Escrow Pool", "value": f"₦{bounty.escrow_remaining:,.0f} left", "inline": True},
                     ],
-                    "footer": {"text": "Dima Autonomous Marketing OS • Sovereign Alert Gateway"}
+                    "footer": {"text": "MoniGrot Autonomous Marketing OS • Sovereign Alert Gateway"}
                 }]
             }
         else:
@@ -1913,7 +1913,7 @@ def _dispatch_enterprise_webhook(event_type: str, bounty: CampaignBountyDB, payl
                     {
                         "type": "context",
                         "elements": [
-                            {"type": "mrkdwn", "text": f"Escrow Balance: *₦{bounty.escrow_remaining:,.0f}* | Platform: *Dima Enterprise*"}
+                            {"type": "mrkdwn", "text": f"Escrow Balance: *₦{bounty.escrow_remaining:,.0f}* | Platform: *MoniGrot*"}
                         ]
                     }
                 ]
@@ -1923,7 +1923,7 @@ def _dispatch_enterprise_webhook(event_type: str, bounty: CampaignBountyDB, payl
         req = urllib.request.Request(
             bounty.webhook_url,
             data=req_data,
-            headers={"Content-Type": "application/json", "User-Agent": "Dima-Webhook-Dispatcher/2.0"}
+            headers={"Content-Type": "application/json", "User-Agent": "MoniGrot-Webhook/2.0"}
         )
         urllib.request.urlopen(req, timeout=4)
         logger.info(f"[webhook] Dispatched {event_type} webhook to {bounty.webhook_url}")
@@ -3438,7 +3438,7 @@ def export_issue_to_github(conversion_id: str, req: ExportIssueRequest, db: Sess
         raise HTTPException(status_code=403, detail="You can only export submissions for your own campaigns.")
     title = f"[QA Bug] {bounty.title} - Verified Report by @{conv.customer_identifier}"
     audit_label = f"{conv.ai_audit_score}/100" if conv.ai_audit_score is not None else "not checked"
-    owner = req.repo_owner or "dima-org"
+    owner = req.repo_owner or "monigrot"
     repo = req.repo_name or "product-core"
 
     body_md = (
@@ -4269,16 +4269,16 @@ def test_project_webhook(project_id: str, req: TestWebhookRequest):
         platform = req.webhook_platform or "slack"
         if platform == "discord":
             body = {
-                "content": "🧪 **Dima Network Webhook Test**",
+                "content": "🧪 **MoniGrot Network Webhook Test**",
                 "embeds": [{
                     "title": "Enterprise Gateway Connected Successfully",
                     "description": f"Real-time event alerts for Project `{project_id}` are now active.",
                     "color": 0x10b981,
                     "fields": [
-                        {"name": "Trigger Source", "value": "Dima Sovereign Protocol", "inline": True},
+                        {"name": "Trigger Source", "value": "MoniGrot Sovereign Protocol", "inline": True},
                         {"name": "Status", "value": "Verified 🟢", "inline": True},
                     ],
-                    "footer": {"text": "Dima Enterprise Autonomous Gateway"}
+                    "footer": {"text": "MoniGrot"}
                 }]
             }
         else:
@@ -4286,7 +4286,7 @@ def test_project_webhook(project_id: str, req: TestWebhookRequest):
                 "blocks": [
                     {
                         "type": "header",
-                        "text": {"type": "plain_text", "text": "🧪 Dima Network Webhook Test"}
+                        "text": {"type": "plain_text", "text": "🧪 MoniGrot Network Webhook Test"}
                     },
                     {
                         "type": "section",
@@ -4294,7 +4294,7 @@ def test_project_webhook(project_id: str, req: TestWebhookRequest):
                     },
                     {
                         "type": "context",
-                        "elements": [{"type": "mrkdwn", "text": "Dima Enterprise Autonomous Gateway • Live Connection"}]
+                        "elements": [{"type": "mrkdwn", "text": "MoniGrot • Live Connection"}]
                     }
                 ]
             }
@@ -4303,7 +4303,7 @@ def test_project_webhook(project_id: str, req: TestWebhookRequest):
         h_req = urllib.request.Request(
             url,
             data=req_data,
-            headers={"Content-Type": "application/json", "User-Agent": "Dima-Webhook-Dispatcher/2.0"}
+            headers={"Content-Type": "application/json", "User-Agent": "MoniGrot-Webhook/2.0"}
         )
         with urllib.request.urlopen(h_req, timeout=5) as response:
             status_code = response.getcode()

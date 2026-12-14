@@ -158,7 +158,7 @@ def aggregate_federated_averaging(
             },
             "totalSamples": 0,
             "totalNodes": 0,
-            "consensusHash": f"0x{hashlib.sha256(b'dima_baseline_genesis_weights').hexdigest()}",
+            "consensusHash": f"0x{hashlib.sha256(b'monigrot_baseline_genesis_weights').hexdigest()}",
         }
 
     total_weight = sum(s.get("sampleWeight", 1.0) for s in submissions)

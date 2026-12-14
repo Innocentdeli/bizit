@@ -115,7 +115,7 @@ async def extract_brand_dna(req: ExtractDNARequest, db: Session = Depends(get_db
         gemini = GeminiClient()
         if gemini.api_key:
             prompt = (
-                f"You are the DIMA Chief Brand Architect. Synthesize the complete Brand DNA for:\n"
+                f"You are the MoniGrot Chief Brand Architect. Synthesize the complete Brand DNA for:\n"
                 f"Brand Name: {biz_name}\n"
                 f"Industry: {category}\n"
                 f"Intake / Overview: {intake}\n"

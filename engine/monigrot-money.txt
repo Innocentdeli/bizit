@@ -2,9 +2,9 @@ Searched for "role"
 Viewed schema.prisma:605-750
 Viewed schema.prisma:750-855
 
-Beyond merchants and brand owners scaling their sales, Dima is architected as a **multi-sided economic engine**. Anyone with digital skills, physical devices, or audience reach can earn reliable income on the platform.
+Beyond merchants and brand owners scaling their sales, MoniGrot is architected as a **multi-sided economic engine**. Anyone with digital skills, physical devices, or audience reach can earn reliable income on the platform.
 
-Here is a breakdown of **who else can make money on Dima**, how they earn, and the safety guarantees that protect their payouts:
+Here is a breakdown of **who else can make money on MoniGrot**, how they earn, and the safety guarantees that protect their payouts:
 
 ---
 
@@ -31,7 +31,7 @@ Here is a breakdown of **who else can make money on Dima**, how they earn, and t
 * **Who they are:** College students, community members, WhatsApp status posters, and everyday buyers.
 * **How they make money:**
   * **Pay-Per-Sale Link Distribution:** Merchants deposit campaign bounties (e.g. "Earn ₦2,500 per pair of luxury shoes sold").
-  * **1-Click Tracking Links:** Distributors generate short links (`dima.co/r/[code]`) and share them in WhatsApp groups, TikTok bios, or Telegram channels.
+  * **1-Click Tracking Links:** Distributors generate short links (`monigrot.com/r/[code]`) and share them in WhatsApp groups, TikTok bios, or Telegram channels.
   * **Automated Conversion Attribution:** When someone purchases through their link, webhook attribution verifies the sale and credits the distributor's wallet (`DistributorWallet`).
 * **Cashout Speed:** Sub-60-second withdrawals directly to local bank accounts (via Paystack) or USDC stablecoins.
 
@@ -41,7 +41,7 @@ Here is a breakdown of **who else can make money on Dima**, how they earn, and t
 * **Who they are:** Figma designers, visual artists, and Canva power users.
 * **How they make money:**
   * **High-Converting Ad Carousels:** Design Instagram carousels, Google display banners, and Facebook feed graphics.
-  * **1-Click Brand Kits:** Access high-resolution logos, brand color codes, and fonts automatically extracted by Dima, eliminating endless back-and-forth emails.
+  * **1-Click Brand Kits:** Access high-resolution logos, brand color codes, and fonts automatically extracted by MoniGrot, eliminating endless back-and-forth emails.
   * **Locked Briefs:** Clients cannot introduce unpaid scope creep — work specifications are fixed and protected by escrow milestone contracts.
 
 ---
@@ -58,7 +58,7 @@ Here is a breakdown of **who else can make money on Dima**, how they earn, and t
 * **Who they are:** Meta Ads, Google Ads, and TikTok Ads media buyers.
 * **How they make money:**
   * **Campaign Architecture:** Build ad structures, configure pixel events, and set audience targeting.
-  * **Automated Guardrails:** Dima’s Autonomous Executive applies automated stop-losses, preventing ad spend blowouts and ensuring media buyers hit target CAC.
+  * **Automated Guardrails:** MoniGrot’s Autonomous Executive applies automated stop-losses, preventing ad spend blowouts and ensuring media buyers hit target CAC.
   * **Retainers & Scale Fees:** Earn monthly management retainers and revenue share bonuses as campaign budgets scale.
 
 ---
@@ -74,8 +74,8 @@ Here is a breakdown of **who else can make money on Dima**, how they earn, and t
 ### 8. Digital Agencies & Fractional CMOs
 * **Who they are:** Marketing agencies and freelance consultants managing multiple client brands.
 * **How they make money:**
-  * **Arbitrage & Scale:** Agencies use Dima’s Autonomous Marketing OS and Boardroom to run strategy and analytics for 10+ clients with zero headcount overhead.
-  * **Vetted Talent Offloading:** They charge client retainers while assigning specific execution tasks (video shooting, ad design, QA) to Dima’s on-demand specialist network.
+  * **Arbitrage & Scale:** Agencies use MoniGrot’s Autonomous Marketing OS and Boardroom to run strategy and analytics for 10+ clients with zero headcount overhead.
+  * **Vetted Talent Offloading:** They charge client retainers while assigning specific execution tasks (video shooting, ad design, QA) to MoniGrot’s on-demand specialist network.
 
 ---
 

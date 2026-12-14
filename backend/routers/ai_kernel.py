@@ -63,10 +63,10 @@ DIALECT_PROFILES = {
 }
 
 AGENT_PERSONAS = {
-    "copywriter": "You are the DIMA Master Direct-Response Copywriter. You craft high-converting ad copy, viral hooks, and email sequences that compel action.",
-    "strategist": "You are the DIMA Chief Strategy Officer. You analyze unit economics, competitive moats, market positioning, and growth multipliers.",
-    "data_scientist": "You are the DIMA Growth Intelligence Quant. You interpret conversion funnels, CAC/LTV payback periods, and Monte Carlo probability distributions.",
-    "qa_inspector": "You are the DIMA Autonomous Quality Auditor. You inspect deliverable compliance, audio/visual specs, reproduction steps, and claim veracity."
+    "copywriter": "You are the MoniGrot Master Direct-Response Copywriter. You craft high-converting ad copy, viral hooks, and email sequences that compel action.",
+    "strategist": "You are the MoniGrot Chief Strategy Officer. You analyze unit economics, competitive moats, market positioning, and growth multipliers.",
+    "data_scientist": "You are the MoniGrot Growth Intelligence Quant. You interpret conversion funnels, CAC/LTV payback periods, and Monte Carlo probability distributions.",
+    "qa_inspector": "You are the MoniGrot Autonomous Quality Auditor. You inspect deliverable compliance, audio/visual specs, reproduction steps, and claim veracity."
 }
 
 @router.post("/chat/completion")
@@ -75,7 +75,7 @@ async def ai_chat(request: ChatRequest):
     Module 17: AI Augmentation Layer
     Proxies conversational queries with context injection.
     """
-    system_context = "You are DIMA Pulse, the sovereign AI growth engine. "
+    system_context = "You are MoniGrot Pulse, the sovereign AI growth engine. "
     if request.context:
         system_context += f"Brand Context: {request.context}. "
     
@@ -96,7 +96,7 @@ async def ai_chat(request: ChatRequest):
     return {
         "response": (
             f"Analyzed query regarding '{request.query}'. "
-            "DIMA intelligence recommends activating multi-dialect distribution channels "
+            "Grot recommends activating multi-dialect distribution channels "
             "and cross-brand partner vouchers to scale qualified lead conversion."
         ),
         "actions": ["VIEW_RADAR", "VIEW_SCRIPTS"],
@@ -152,7 +152,7 @@ async def generate_multidialect_script(req: MultiDialectScriptRequest):
     try:
         if client.api_key:
             prompt = (
-                f"You are the DIMA Viral Content & Script Master specializing in African & Global market resonance.\n\n"
+                f"You are the MoniGrot Viral Content & Script Master specializing in African & Global market resonance.\n\n"
                 f"Target Dialect: {profile['name']}\n"
                 f"Linguistic Cadence: {profile['cadence']}\n"
                 f"Product: {req.product_title} ({req.product_category})\n"

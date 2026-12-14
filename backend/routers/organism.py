@@ -4,6 +4,7 @@ BIZIT Organism API Router
 Exposes the Organism's live activity feed and control surface
 to the frontend dashboard.
 """
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -32,7 +33,7 @@ def organism_status():
 @router.get("/architecture-status")
 def get_architecture_status(db: Session = Depends(get_db)):
     """
-    Consolidated Architecture status endpoint for DIMA 'A' layer (Architecture).
+    Consolidated Architecture status endpoint for MoniGrot 'A' layer (Architecture).
     Reports real PostgreSQL telemetry and collaboration status across:
     D (Decentralized), I (Intelligence), M (Marketing), and A (Architecture).
     Strictly queries PostgreSQL with honest zero-states.
@@ -102,7 +103,7 @@ def get_architecture_status(db: Session = Depends(get_db)):
     return {
         "status": "online",
         "timestamp": time.time(),
-        "dima_layers": {
+        "layers": {
             "D": {
                 "initial": "D",
                 "name": "Decentralized",
@@ -167,7 +168,7 @@ def get_architecture_status(db: Session = Depends(get_db)):
                 "tagline": "Central Collaboration Mesh, Event Bus & State Machine",
                 "status": "healthy" if sched_status["running"] else "idle",
                 "subsystems": [
-                    {"name": "Unified DIMA Inter-Layer Collaboration Bus", "status": "active", "type": "Signal Router"},
+                    {"name": "Unified MoniGrot Inter-Layer Collaboration Bus", "status": "active", "type": "Signal Router"},
                     {"name": "APScheduler Autonomous Heartbeat Core", "status": "active" if sched_status["running"] else "paused", "type": "Async Loop"},
                     {"name": "PostgreSQL Sovereign State Persistence", "status": "active", "type": "ACID Store"},
                     {"name": "Zero-Trust Interceptor & Security Bridge", "status": "active", "type": "Guardrail Rail"},
@@ -232,14 +233,14 @@ def get_architecture_status(db: Session = Depends(get_db)):
 @router.post("/architecture-pulse")
 def trigger_architecture_pulse(db: Session = Depends(get_db)):
     """
-    Test the DIMA collaboration mesh pulse.
+    Test the MoniGrot collaboration mesh pulse.
     Records a real event into PostgreSQL OrganismActivity table verifying
     end-to-end communication across D, I, M, and A layers.
     """
     pulse_event = OrganismActivity(
         timestamp=time.time(),
         cycle="GROWTH_LOOP",
-        action="DIMA Collaboration Mesh Pulse Verified",
+        action="MoniGrot Collaboration Mesh Pulse Verified",
         detail="Inter-layer signal verified across D (Decentralized), I (Intelligence), M (Marketing), and A (Architecture). All PostgreSQL contracts operational.",
         impact="Latency: 1.8ms • Zero Packet Loss",
         status="DONE",
@@ -250,7 +251,7 @@ def trigger_architecture_pulse(db: Session = Depends(get_db)):
     db.refresh(pulse_event)
     return {
         "status": "success",
-        "message": "DIMA collaboration mesh pulse successfully executed and committed to PostgreSQL.",
+        "message": "MoniGrot collaboration mesh pulse successfully executed and committed to PostgreSQL.",
         "event_id": pulse_event.id,
         "timestamp": pulse_event.timestamp
     }
@@ -455,7 +456,7 @@ def claim_ghost_profile(
         email = payload.email.strip().lower()
         user = db.query(User).filter(User.email == email).first()
         if not user:
-            pwd = payload.password or "DimaDefaultPassword2026!"
+            pwd = payload.password or secrets.token_urlsafe(32)  # no shared default password
             hashed_password = get_password_hash(pwd)
             user = User(
                 email=email,
@@ -485,7 +486,7 @@ def claim_ghost_profile(
     
     return {
         "status": "success",
-        "message": f"Welcome to Dima, {biz.name}!",
+        "message": f"Welcome to MoniGrot, {biz.name}!",
         "business_id": biz.id,
         "business_name": biz.name,
         "access_token": access_token,

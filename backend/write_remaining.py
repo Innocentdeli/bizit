@@ -18,7 +18,7 @@ def _classify(lead_count, total_actions):
     else:
         return {"tier": "autopilot",
                 "next_tier_threshold": "Grow to 50+ leads to unlock Co-Pilot mode",
-                "reasoning": "Startup or small business. AI Autopilot mode active - Dima manages growth autonomously."}
+                "reasoning": "Startup or small business. AI Autopilot mode active - Grot manages growth autonomously."}
 
 @router.get("/classify")
 def classify_scale_mode(business_id: str = "default", db: Session = Depends(get_db)):

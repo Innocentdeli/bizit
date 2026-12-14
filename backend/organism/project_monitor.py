@@ -102,7 +102,7 @@ async def _run_execute_stage_actions(db: Session, project, project_title: str) -
                 f"Write a short retention/reactivation marketing email for the project '{project.title}' "
                 f"(objective: {project.objective_type}, target: {project.target_count} {project.target_unit}).\n\n"
                 'Respond with JSON only: {"subject": "<string>", "body_html": "<string, simple inline-styled HTML>"}',
-                system_instruction="You are the Dima Retention Copywriter. Write punchy, high-conversion email copy for a Nigerian SMB audience.",
+                system_instruction="You are the MoniGrot Retention Copywriter. Write punchy, high-conversion email copy for a Nigerian SMB audience.",
                 thinking_level="TACTICAL",
             )
             if "error" in draft or not draft.get("subject") or not draft.get("body_html"):

@@ -1,7 +1,7 @@
 /**
  * Seeds realistic marketplace data so the new /marketplace/* endpoints
  * (see src/marketplace) return real, DB-backed numbers instead of the
- * hardcoded arrays the dima Marketplace portal used to ship with.
+ * hardcoded arrays the web app's Marketplace portal used to ship with.
  *
  * Run with: npx ts-node seed-marketplace.ts
  */

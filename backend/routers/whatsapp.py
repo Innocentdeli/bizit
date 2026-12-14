@@ -26,7 +26,7 @@ class WhatsAppConnectRequest(BaseModel):
     waba_id: Optional[str] = None
     access_token: str
     business_phone_number: str
-    verify_token: Optional[str] = "dima_wa_verify_secret"
+    verify_token: Optional[str] = "monigrot_wa_verify_secret"
     ai_auto_pilot: Optional[bool] = True
 
 class WhatsAppSendRequest(BaseModel):
@@ -37,7 +37,7 @@ class WhatsAppSendRequest(BaseModel):
     buttons: Optional[List[str]] = None
     payment_amount: Optional[float] = None
     payment_reference: Optional[str] = None
-    sender_name: Optional[str] = "DIMA Team"
+    sender_name: Optional[str] = "MoniGrot Team"
     sender_type: Optional[str] = "human"  # "human" | "ai_subagent" | "workflow_template"
 
 class AiReplyRequest(BaseModel):
@@ -45,7 +45,7 @@ class AiReplyRequest(BaseModel):
     customer_phone: str
     customer_message: str
     customer_name: Optional[str] = "Valued Customer"
-    business_name: Optional[str] = "DIMA Store"
+    business_name: Optional[str] = "MoniGrot Store"
     products: Optional[List[Dict[str, Any]]] = None
 
 class SimulateIncomingRequest(BaseModel):
@@ -148,7 +148,7 @@ async def connect_whatsapp_account(req: WhatsAppConnectRequest):
         "waba_id": req.waba_id,
         "access_token": req.access_token,
         "business_phone_number": req.business_phone_number,
-        "verify_token": req.verify_token or "dima_wa_verify_secret",
+        "verify_token": req.verify_token or "monigrot_wa_verify_secret",
         "ai_auto_pilot": req.ai_auto_pilot if req.ai_auto_pilot is not None else True,
         "connected_at": datetime.now(timezone.utc).isoformat(),
         "status": "sandbox" if req.access_token.startswith("sandbox_") else "active",
@@ -267,7 +267,7 @@ async def generate_ai_subagent_reply(req: AiReplyRequest):
         "reply": reply,
         "buttons": buttons,
         "matched_product": matched_product,
-        "generated_by": "dima_ai_subagent_v3",
+        "generated_by": "grot_v3",
     }
 
 @router.post("/sandbox/simulate-incoming")
@@ -320,7 +320,7 @@ async def simulate_incoming_whatsapp(req: SimulateIncomingRequest):
             "buttons": ai_res.get("buttons", []),
             "status": "delivered",
             "sender_type": "ai_subagent",
-            "sender_name": "🤖 DIMA AI Sub-Agent",
+            "sender_name": "🤖 Grot",
             "sent_at": datetime.now(timezone.utc).isoformat(),
         }
         _whatsapp_threads[thread_key].append(ai_reply_record)
