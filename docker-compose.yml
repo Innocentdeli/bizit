@@ -95,6 +95,10 @@ services:
       - CRON_SECRET=${CRON_SECRET:-}
       - WEB_INTERNAL_URL=${WEB_INTERNAL_URL:-}
       - GOOGLE_ADS_DEVELOPER_TOKEN=${GOOGLE_ADS_DEVELOPER_TOKEN:-}
+      # Creator payouts through BizitPay (off unless NETWORK_PAYOUTS_ENABLED=1).
+      - NETWORK_PAYOUTS_ENABLED=${NETWORK_PAYOUTS_ENABLED:-}
+      - BIZITPAY_API_URL=${BIZITPAY_API_URL:-}
+      - BIZITPAY_SECRET_KEY=${BIZITPAY_SECRET_KEY:-}
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002"]
     restart: always
 

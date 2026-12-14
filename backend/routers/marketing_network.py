@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from auth.internal import require_internal_caller
 from sqlalchemy.exc import IntegrityError
 from organism.payout_policy import network_payouts_enabled, PAYOUTS_PAUSED_MESSAGE
+from organism import bizitpay
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Text, func
 from sqlalchemy.ext.declarative import declarative_base
@@ -10,7 +11,7 @@ from database.database import get_db, engine
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
-import os, uuid, json, time, logging, hashlib, urllib.request
+import os, re, uuid, json, time, logging, hashlib, urllib.request
 
 from organism import paystack
 from cognitive_kernel.gemini_client import GeminiClient
@@ -1393,6 +1394,7 @@ class DistributorWalletDB(Base):
     bank_name             = Column(String, nullable=True)
     account_number        = Column(String, nullable=True)
     account_name          = Column(String, nullable=True)
+    bizitpay_id           = Column(String, nullable=True)  # where payouts go (checked with BizitPay)
     created_at            = Column(DateTime, default=datetime.utcnow)
     updated_at            = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -1460,6 +1462,26 @@ class NetworkEscrowDepositDB(Base):
     currency   = Column(String, default="NGN")
     created_at = Column(DateTime, default=datetime.utcnow)
 
+
+class NetworkPayoutDB(Base):
+    """One creator withdrawal, paid through BizitPay. The amount is taken from the wallet when the
+    row is created; it is returned only if BizitPay definitively refuses before paying.
+    status: reserved -> funded -> released | failed (returned to the wallet)."""
+    __tablename__ = "network_payouts"
+    id            = Column(String, primary_key=True)  # mgpay_<hex>: also the BizitPay partnerReference
+    user_id       = Column(String, nullable=False, index=True)
+    amount        = Column(Float, nullable=False)
+    currency      = Column(String, default="NGN")
+    bizitpay_id   = Column(String, nullable=False)
+    status        = Column(String, default="reserved", index=True)
+    deal_id       = Column(String, nullable=True)
+    milestone_id  = Column(String, nullable=True)
+    attempts      = Column(Integer, default=0)
+    last_error    = Column(String, nullable=True)
+    created_at    = Column(DateTime, default=datetime.utcnow)
+    updated_at    = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    released_at   = Column(DateTime, nullable=True)
+
 Base.metadata.create_all(bind=engine)
 
 def _ensure_bounty_columns():
@@ -1518,6 +1540,7 @@ def _ensure_bounty_columns():
             ("preferred_payout_rail", "VARCHAR DEFAULT 'bank'"),
             ("usdc_balance", "FLOAT DEFAULT 0.0"),
             ("total_withdrawn_usdc", "FLOAT DEFAULT 0.0"),
+            ("bizitpay_id", "VARCHAR"),
         ]:
             if col_name not in wallet_cols:
                 with engine.begin() as conn:
@@ -3545,104 +3568,234 @@ def get_distributor_wallet(user_id: str, db: Session = Depends(get_db)):
         "bankName": wallet.bank_name,
         "accountNumber": wallet.account_number,
         "accountName": wallet.account_name,
+        "bizitpayId": wallet.bizitpay_id,
+        "payoutsAvailable": network_payouts_enabled() and bizitpay.configured(),
+        "payoutFeePercent": BIZITPAY_FEE_RATE * 100,
+        "minWithdrawal": PAYOUT_MIN_AMOUNT,
+        "pendingPayouts": [
+            {"id": p.id, "amount": p.amount, "status": p.status, "createdAt": p.created_at.isoformat() if p.created_at else None}
+            for p in db.query(NetworkPayoutDB).filter(
+                NetworkPayoutDB.user_id == user_id, NetworkPayoutDB.status.in_(["reserved", "funded"])
+            ).all()
+        ],
         "activeClaimsCount": len(claims),
         "totalConversions": total_conversions,
     }
 
+PAYOUT_MIN_AMOUNT = 1000.0
+BIZITPAY_FEE_RATE = 0.02  # BizitPay keeps 2% of each payout (taken from the creator's payout)
+
+
+def _payout_net(amount: float) -> float:
+    return round(amount - round(amount * BIZITPAY_FEE_RATE, 2), 2)
+
+
+class LinkBizitpayRequest(BaseModel):
+    user_id: str
+    bizitpay_id: str
+
+
+@router.post("/distributor/wallet/bizitpay-account", dependencies=[Depends(require_internal_caller)])
+async def link_bizitpay_account(req: LinkBizitpayRequest, db: Session = Depends(get_db)):
+    """Saves where a creator's payouts go, after BizitPay confirms the account can be paid."""
+    bizitpay_id = (req.bizitpay_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{1,59}", bizitpay_id):
+        raise HTTPException(status_code=400, detail="Enter your BizitPay ID, for example BZ-YOURNAME.")
+    if not bizitpay.configured():
+        raise HTTPException(status_code=503, detail="Linking a BizitPay account isn't available yet.")
+    try:
+        provider = await bizitpay.get_provider(bizitpay_id)
+    except bizitpay.BizitpayError:
+        raise HTTPException(status_code=503, detail="We couldn't check that BizitPay ID right now. Please try again shortly.")
+    if not provider:
+        raise HTTPException(status_code=404, detail="No BizitPay account has that ID. Check it in your BizitPay profile.")
+    if not provider.get("canReceivePayments"):
+        raise HTTPException(status_code=400, detail="That BizitPay account can't receive payments yet. Finish setting it up in BizitPay first.")
+
+    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == req.user_id).with_for_update().first()
+    if not wallet:
+        wallet = DistributorWalletDB(user_id=req.user_id, cleared_balance=0.0, pending_balance=0.0, total_withdrawn=0.0)
+        db.add(wallet)
+    wallet.bizitpay_id = provider.get("bizitpayId") or bizitpay_id
+    db.commit()
+    return {"ok": True, "bizitpay_id": wallet.bizitpay_id, "name": provider.get("name")}
+
+
 @router.post("/distributor/wallet/withdraw", dependencies=[Depends(require_internal_caller)])
 async def request_withdrawal(req: WithdrawRequest, db: Session = Depends(get_db)):
     """
-    Withdraw cleared earnings to a Nigerian bank account via Paystack.
+    Withdraw cleared earnings to the creator's BizitPay account.
 
-    The amount is reserved under a row lock *before* calling Paystack, so two
-    concurrent requests cannot both spend the same balance; if Paystack does not
-    accept the transfer, the reservation is returned. USDC payouts are refused
-    until a real on-chain transfer is implemented — the balance is never
-    deducted for a payout that is not actually sent.
+    The amount is taken from the wallet under a row lock together with the payout record, so two
+    requests can't spend the same balance. BizitPay is then asked to pay it from MoniGrot's
+    BizitPay balance (a one-milestone escrow deal, funded and released). If BizitPay refuses before
+    paying, the money goes back to the wallet; if it is only unreachable, the payout is retried.
     """
     if req.amount is None or req.amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid withdrawal amount")
-    if not network_payouts_enabled():
+    if not network_payouts_enabled() or not bizitpay.configured():
         raise HTTPException(status_code=503, detail=PAYOUTS_PAUSED_MESSAGE)
-
-    if req.payout_method == "crypto":
-        raise HTTPException(status_code=503, detail="USDC payouts are not available yet. Please withdraw to a bank account.")
-
-    if not req.account_name or not req.account_number or not req.bank_code:
-        raise HTTPException(status_code=400, detail="Bank account details and bank code are required")
+    if (req.currency or "NGN").upper() != "NGN":
+        raise HTTPException(status_code=400, detail="Withdrawals are paid in Naira for now.")
 
     amount = round(float(req.amount), 2)
+    if amount < PAYOUT_MIN_AMOUNT:
+        raise HTTPException(status_code=400, detail=f"The smallest withdrawal is ₦{PAYOUT_MIN_AMOUNT:,.0f}.")
 
-    # 1. Reserve the funds atomically.
     wallet = (
         db.query(DistributorWalletDB)
         .filter(DistributorWalletDB.user_id == req.user_id)
         .with_for_update()
         .first()
     )
-    if not wallet or (wallet.cleared_balance or 0) < amount:
+    if not wallet or not wallet.bizitpay_id:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Link your BizitPay account first. Your payouts are sent there.")
+    if (wallet.cleared_balance or 0) < amount:
         db.rollback()
         raise HTTPException(status_code=400, detail="Insufficient cleared balance")
-    wallet.cleared_balance = round((wallet.cleared_balance or 0.0) - amount, 2)
-    db.commit()
 
-    def _release_reservation() -> None:
-        w = (
-            db.query(DistributorWalletDB)
-            .filter(DistributorWalletDB.user_id == req.user_id)
-            .with_for_update()
-            .first()
-        )
-        if w:
-            w.cleared_balance = round((w.cleared_balance or 0.0) + amount, 2)
-            db.commit()
-
-    # 2. Send the money.
-    try:
-        recipient = await paystack.create_transfer_recipient(req.account_name, req.account_number, req.bank_code)
-        transfer = None
-        if recipient:
-            reference = f"wd_{uuid.uuid4().hex}"
-            transfer = await paystack.initiate_transfer(
-                amount, recipient["recipient_code"], reason="MoniGrot earnings withdrawal", reference=reference
-            )
-    except Exception:
-        _release_reservation()
-        raise
-
-    if not recipient:
-        _release_reservation()
-        raise HTTPException(status_code=502, detail="We could not verify this bank account. Check the details and try again.")
-    if not transfer:
-        _release_reservation()
-        raise HTTPException(status_code=502, detail="The bank transfer could not be started. Your balance was not deducted.")
-
-    # 3. Record the completed withdrawal.
-    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == req.user_id).first()
-    wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + amount, 2)
-    wallet.bank_name = req.bank_name
-    wallet.account_number = req.account_number
-    wallet.account_name = req.account_name
-    db.commit()
-
-    status = transfer.get("status") or "pending"
-    _create_notification(
-        db=db,
+    payout = NetworkPayoutDB(
+        id=f"mgpay_{uuid.uuid4().hex}",
         user_id=req.user_id,
-        title="Bank withdrawal sent" if status == "success" else "Bank withdrawal processing",
-        message=f"₦{amount:,.0f} to {req.bank_name} ({req.account_number}).",
-        notif_type="payout_received",
-        role="distributor"
+        amount=amount,
+        currency="NGN",
+        bizitpay_id=wallet.bizitpay_id,
+        status="reserved",
+    )
+    wallet.cleared_balance = round((wallet.cleared_balance or 0.0) - amount, 2)
+    db.add(payout)
+    db.commit()
+
+    await advance_payout(db, payout.id)
+    payout = db.query(NetworkPayoutDB).filter(NetworkPayoutDB.id == payout.id).first()
+    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == req.user_id).first()
+    net = _payout_net(amount)
+    messages = {
+        "released": f"₦{net:,.2f} is in your BizitPay account (₦{amount:,.2f} less BizitPay's 2% fee).",
+        "failed": "Your withdrawal couldn't be sent, so the money is back in your balance. Please try again later.",
+    }
+    return {
+        "ok": payout.status != "failed",
+        "payout_id": payout.id,
+        "status": payout.status,
+        "withdrawn": amount if payout.status != "failed" else 0.0,
+        "net_amount": net,
+        "remaining_balance": wallet.cleared_balance if wallet else 0.0,
+        "message": messages.get(payout.status, "Your withdrawal is being sent to your BizitPay account."),
+    }
+
+
+async def advance_payout(db: Session, payout_id: str) -> Optional[str]:
+    """
+    Moves one payout forward at BizitPay: create the deal (idempotent on the payout id), fund it
+    from MoniGrot's balance, release it. Safe to call repeatedly and concurrently (row lock).
+    Returns the payout status, or None if another worker holds it.
+    """
+    payout = (
+        db.query(NetworkPayoutDB)
+        .filter(NetworkPayoutDB.id == payout_id)
+        .with_for_update(skip_locked=True)
+        .first()
+    )
+    if not payout:
+        db.rollback()
+        return None
+    if payout.status in ("released", "failed"):
+        db.rollback()
+        return payout.status
+
+    payout.attempts = (payout.attempts or 0) + 1
+    money_left_monigrot = False  # once funded, the money is in escrow for the creator: never refund
+    try:
+        deal = await bizitpay.get_payout_deal(payout.id)
+        if not deal:
+            deal = await bizitpay.create_payout_deal(payout.id, payout.bizitpay_id, payout.amount, payout.currency)
+        milestone = (deal.get("milestones") or [{}])[0]
+        payout.deal_id = deal.get("id")
+        payout.milestone_id = milestone.get("id")
+
+        if milestone.get("status") == "pending":
+            await bizitpay.fund_from_balance(payout.deal_id, payout.milestone_id)
+            deal = await bizitpay.get_payout_deal(payout.id) or {}
+            milestone = (deal.get("milestones") or [{}])[0]
+        if milestone.get("status") not in ("pending", None):
+            money_left_monigrot = True
+        if milestone.get("status") in ("funded", "submitted", "revision"):
+            payout.status = "funded"
+            deal = await bizitpay.release(payout.deal_id, payout.milestone_id)
+            milestone = (deal.get("milestones") or [{}])[0]
+
+        status = milestone.get("status")
+        if status == "released":
+            _mark_payout_released(db, payout)
+        elif status == "cancelled" and not money_left_monigrot:
+            _fail_payout(db, payout, "BizitPay cancelled the payment")
+        else:
+            payout.last_error = f"waiting at BizitPay ({status})"
+    except bizitpay.BizitpayError as e:
+        payout.last_error = str(e)[:300]
+        if e.definitive and not money_left_monigrot and payout.status == "reserved":
+            logger.error(f"[payouts] BizitPay refused payout {payout.id}: {e} (check MoniGrot's BizitPay balance)")
+            _fail_payout(db, payout, str(e))
+        else:
+            logger.warning(f"[payouts] payout {payout.id} will be retried: {e}")
+    db.commit()
+    return payout.status
+
+
+def _mark_payout_released(db: Session, payout: "NetworkPayoutDB") -> None:
+    payout.status = "released"
+    payout.released_at = datetime.utcnow()
+    payout.last_error = None
+    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == payout.user_id).with_for_update().first()
+    if wallet:
+        wallet.total_withdrawn = round((wallet.total_withdrawn or 0.0) + payout.amount, 2)
+    _create_notification(
+        db=db, user_id=payout.user_id, role="distributor", notif_type="payout_received",
+        title="Payout sent to BizitPay",
+        message=f"₦{_payout_net(payout.amount):,.2f} is in your BizitPay account (₦{payout.amount:,.2f} less BizitPay's 2% fee).",
     )
 
-    return {
-        "ok": True,
-        "withdrawn": amount,
-        "remaining_balance": wallet.cleared_balance,
-        "paystack_status": status,
-        "reference": transfer.get("reference"),
-        "message": f"₦{amount:,.0f} is on its way to {req.bank_name} ({req.account_number}).",
-    }
+
+def _fail_payout(db: Session, payout: "NetworkPayoutDB", reason: str) -> None:
+    """BizitPay never paid: put the money back in the creator's wallet."""
+    payout.status = "failed"
+    payout.last_error = reason[:300]
+    wallet = db.query(DistributorWalletDB).filter(DistributorWalletDB.user_id == payout.user_id).with_for_update().first()
+    if wallet:
+        wallet.cleared_balance = round((wallet.cleared_balance or 0.0) + payout.amount, 2)
+    _create_notification(
+        db=db, user_id=payout.user_id, role="distributor", notif_type="needs_review",
+        title="Withdrawal not sent",
+        message=f"Your ₦{payout.amount:,.2f} withdrawal couldn't be sent, so it's back in your balance.",
+    )
+
+
+@router.post("/payouts/{payout_id}/sync", dependencies=[Depends(require_internal_caller)])
+async def sync_payout(payout_id: str, db: Session = Depends(get_db)):
+    """Called when BizitPay reports a change on a payout deal: re-checks and moves it forward."""
+    if not payout_id.startswith("mgpay_"):
+        raise HTTPException(status_code=404, detail="Payout not found")
+    if not db.query(NetworkPayoutDB.id).filter(NetworkPayoutDB.id == payout_id).first():
+        raise HTTPException(status_code=404, detail="Payout not found")
+    return {"ok": True, "status": await advance_payout(db, payout_id)}
+
+
+async def process_pending_payouts(db: Session, max_attempts: int = 30) -> int:
+    """Scheduler: retries payouts BizitPay hasn't finished (e.g. it was unreachable)."""
+    cutoff = datetime.utcnow() - timedelta(minutes=2)
+    ids = [pid for (pid,) in db.query(NetworkPayoutDB.id).filter(
+        NetworkPayoutDB.status.in_(["reserved", "funded"]),
+        NetworkPayoutDB.updated_at <= cutoff,
+        NetworkPayoutDB.attempts < max_attempts,
+    ).limit(50).all()]
+    db.rollback()
+    done = 0
+    for pid in ids:
+        if await advance_payout(db, pid) == "released":
+            done += 1
+    return done
 
 # ── Endpoints: Contributor Reputation & Trust Tiers ───────────────────────────
 

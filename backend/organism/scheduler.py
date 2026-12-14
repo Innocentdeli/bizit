@@ -146,6 +146,28 @@ def start_organism():
         replace_existing=True,
     )
 
+    # ── Creator payouts: finish any BizitPay payout that didn't complete in one go ──
+    async def _run_payout_retry_cycle():
+        from database.database import SessionLocal as _Session
+        from routers.marketing_network import process_pending_payouts
+        db = _Session()
+        try:
+            done = await process_pending_payouts(db)
+            if done:
+                logger.info(f"[PAYOUTS] Completed {done} pending creator payouts")
+        except Exception as e:
+            logger.warning(f"[PAYOUTS] Retry cycle error: {e}")
+        finally:
+            db.close()
+
+    scheduler.add_job(
+        _async_wrap(_run_payout_retry_cycle),
+        trigger=IntervalTrigger(minutes=10),
+        id="creator_payout_retry_cycle",
+        name="Creator payout retries (BizitPay)",
+        replace_existing=True,
+    )
+
     # ── Autonomous CPA Guard: scan live ad deployments & throttle budget if CPA breaches target ──
     async def _run_ad_cpa_guard_cycle():
         from routers.ads import run_autonomous_optimizer
