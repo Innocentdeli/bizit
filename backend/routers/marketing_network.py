@@ -1369,6 +1369,7 @@ class BountyConversionDB(Base):
     arbitration_verdict   = Column(Text, nullable=True)
     auto_release_at       = Column(DateTime, nullable=True) # 72-Hour autonomous trustless release
     proof_hash            = Column(String, nullable=True) # SHA-256 cryptographic attestation hash
+    order_reference       = Column(String, nullable=True) # store order id; unique per bounty (ingest idempotency)
     created_at            = Column(DateTime, default=datetime.utcnow)
     released_at           = Column(DateTime, nullable=True)
 
@@ -1476,6 +1477,7 @@ def _ensure_bounty_columns():
             ("arbitration_verdict", "TEXT"),
             ("auto_release_at", "TIMESTAMP"),
             ("proof_hash", "VARCHAR"),
+            ("order_reference", "VARCHAR"),
         ]:
             if col_name not in conv_cols:
                 with engine.begin() as conn:
@@ -1516,6 +1518,14 @@ def _ensure_bounty_columns():
             if col_name not in wallet_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE network_distributor_wallets ADD COLUMN {col_name} {col_type}"))
+        # One conversion per store order per bounty: a store retrying its webhook (or Paystack and
+        # the store both reporting the same sale) can never pay a creator twice.
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_network_conversions_bounty_order "
+                "ON network_bounty_conversions (bounty_id, order_reference) "
+                "WHERE order_reference IS NOT NULL"
+            ))
     except Exception as e:
         logger.warning(f"[marketing_network] _ensure_bounty_columns note: {e}")
 
@@ -2063,6 +2073,15 @@ class RecordConversionRequest(BaseModel):
     sale_amount: Optional[float] = None
     verification_method: str = "payment_webhook"
 
+class IngestConversionRequest(BaseModel):
+    merchant_user_id: str          # merchant whose signed store webhook reported the sale
+    tracking_code: str
+    order_reference: str           # store order id / payment reference (idempotency key)
+    sale_amount: Optional[float] = None
+    currency: Optional[str] = None
+    customer_identifier: Optional[str] = None
+    platform: str = "store_webhook"
+
 class SubmitProofRequest(BaseModel):
     requester_user_id: str  # session user from the Next.js server
     tracking_code: str
@@ -2401,6 +2420,153 @@ def record_conversion(req: RecordConversionRequest, db: Session = Depends(get_db
         "status": "released"
     }
 
+SALE_PAYOUT_TYPES = ("per_sale", "per_lead", "per_contract")
+SALE_REVIEW_WINDOW_HOURS = 72
+
+
+def _hash_customer(identifier: Optional[str]) -> str:
+    """Customers are stored as a hash: enough to spot repeat buyers, not to identify anyone."""
+    raw = (identifier or "").strip().lower()
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()[:32] if raw else "unknown"
+
+
+def _conversion_result(conv: "BountyConversionDB", bounty: "CampaignBountyDB", claim: "BountyClaimDB", duplicate: bool) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "attributed": True,
+        "duplicate": duplicate,
+        "conversion_id": conv.id,
+        "status": conv.status,
+        "payout_amount": conv.payout_amount,
+        "currency": bounty.currency or "NGN",
+        "distributor_user_id": claim.marketer_id,
+        "bounty_title": bounty.title,
+        "auto_release_at": conv.auto_release_at.isoformat() if conv.auto_release_at else None,
+    }
+
+
+def _not_attributed(reason: str) -> Dict[str, Any]:
+    return {"ok": True, "attributed": False, "reason": reason}
+
+
+@router.post("/conversions/ingest", dependencies=[Depends(require_internal_caller)])
+def ingest_conversion(req: IngestConversionRequest, db: Session = Depends(get_db)):
+    """
+    Records a sale reported by a merchant's verified store webhook (Shopify, WooCommerce, Paystack
+    or a signed custom integration — signatures are checked by the Next.js app before calling).
+
+    Rules:
+      - the tracking code's bounty must belong to the merchant whose webhook reported the sale;
+      - one conversion per (bounty, order): retries and double reports are no-ops;
+      - nothing is paid here. The sale waits for the merchant (approve/reject) and auto-releases
+        after 72 hours via the scheduler, using the same release path as manual approval;
+      - if the bounty's unreserved escrow can't cover it, it is recorded as insufficient_escrow and
+        never auto-releases (the merchant can top up and approve);
+      - the creator receives the full payout: the marketplace fee was paid on top at deposit.
+    """
+    code = (req.tracking_code or "").strip()
+    order_ref = (req.order_reference or "").strip()[:200]
+    if not code or not order_ref:
+        return _not_attributed("missing_tracking_code_or_order")
+
+    claim = db.query(BountyClaimDB).filter(BountyClaimDB.tracking_code == code).first()
+    if not claim:
+        return _not_attributed("unknown_tracking_code")
+    # Lock the bounty row: serialises concurrent sales on one bounty so escrow reservation and the
+    # duplicate check below cannot race.
+    bounty = (
+        db.query(CampaignBountyDB)
+        .filter(CampaignBountyDB.id == claim.bounty_id)
+        .with_for_update()
+        .first()
+    )
+    if not bounty or bounty.user_id != req.merchant_user_id:
+        return _not_attributed("not_this_merchants_bounty")
+    if claim.marketer_id == bounty.user_id:
+        return _not_attributed("self_referral")
+    if bounty.payout_type not in SALE_PAYOUT_TYPES:
+        return _not_attributed("bounty_not_paid_per_sale")
+
+    existing = db.query(BountyConversionDB).filter(
+        BountyConversionDB.bounty_id == bounty.id,
+        BountyConversionDB.order_reference == order_ref,
+    ).first()
+    if existing:
+        db.rollback()
+        return _conversion_result(existing, bounty, claim, duplicate=True)
+
+    bounty_currency = (bounty.currency or "NGN").upper()
+    if req.currency and req.currency.strip().upper() != bounty_currency:
+        return _not_attributed("currency_mismatch")
+
+    sale_amount = float(req.sale_amount or 0.0)
+    if sale_amount < 0:
+        return _not_attributed("invalid_amount")
+    if bounty.is_percentage:
+        if sale_amount <= 0:
+            return _not_attributed("sale_amount_required")
+        payout = round(sale_amount * float(bounty.payout_amount or 0.0) / 100.0, 2)
+    else:
+        payout = round(float(bounty.payout_amount or 0.0), 2)
+    if payout <= 0:
+        return _not_attributed("no_payout")
+
+    reserved = db.query(func.coalesce(func.sum(BountyConversionDB.payout_amount), 0.0)).filter(
+        BountyConversionDB.bounty_id == bounty.id,
+        BountyConversionDB.status == "pending_escrow",
+    ).scalar() or 0.0
+    available = round(float(bounty.escrow_remaining or 0.0) - float(reserved), 2)
+    funded = available + 1e-9 >= payout
+
+    now = datetime.utcnow()
+    conv = BountyConversionDB(
+        bounty_id=bounty.id,
+        claim_id=claim.id,
+        customer_identifier=_hash_customer(req.customer_identifier),
+        sale_amount=sale_amount,
+        payout_amount=payout,
+        platform_fee=0.0,
+        verification_method=f"store_webhook:{(req.platform or 'unknown')[:40]}",
+        status="pending_escrow" if funded else "insufficient_escrow",
+        auto_release_at=now + timedelta(hours=SALE_REVIEW_WINDOW_HOURS) if funded else None,
+        order_reference=order_ref,
+    )
+    db.add(conv)
+    try:
+        db.flush()
+    except IntegrityError:
+        # A concurrent delivery of the same order won the unique index.
+        db.rollback()
+        winner = db.query(BountyConversionDB).filter(
+            BountyConversionDB.bounty_id == claim.bounty_id,
+            BountyConversionDB.order_reference == order_ref,
+        ).first()
+        if winner:
+            return _conversion_result(winner, bounty, claim, duplicate=True)
+        raise
+
+    symbol = "₦" if bounty_currency == "NGN" else f"{bounty_currency} "
+    if funded:
+        _create_notification(
+            db=db, user_id=bounty.user_id, role="merchant", notif_type="needs_review",
+            title="New sale from a creator",
+            message=f"A creator's link brought a sale for '{bounty.title}'. {symbol}{payout:,.2f} will be paid to them in 72 hours unless you reject it.",
+        )
+        _create_notification(
+            db=db, user_id=claim.marketer_id, role="distributor", notif_type="info",
+            title="Sale recorded",
+            message=f"Your link brought a sale for '{bounty.title}'. {symbol}{payout:,.2f} is waiting for the merchant's approval (automatic after 72 hours).",
+        )
+    else:
+        _create_notification(
+            db=db, user_id=bounty.user_id, role="merchant", notif_type="needs_review",
+            title="Sale waiting for funds",
+            message=f"A creator's link brought a sale for '{bounty.title}', but the campaign doesn't have enough funds left to pay {symbol}{payout:,.2f}. Add funds to approve it.",
+        )
+    db.commit()
+    return _conversion_result(conv, bounty, claim, duplicate=False)
+
+
 @router.post("/conversions/submit-proof", dependencies=[Depends(require_internal_caller)])
 async def submit_conversion_proof(req: SubmitProofRequest, db: Session = Depends(get_db)):
     """
@@ -2646,11 +2812,13 @@ def process_auto_releases(db: Session = Depends(get_db)):
     and logs immutable proof.
     """
     now = datetime.utcnow()
+    # Locked (skipping rows a merchant is reviewing right now), so a conversion can't be released
+    # by both this worker and a manual approval.
     expired = db.query(BountyConversionDB).filter(
         BountyConversionDB.status == "pending_escrow",
         BountyConversionDB.auto_release_at <= now,
         BountyConversionDB.dispute_status.in_(["none", None, ""])
-    ).all()
+    ).with_for_update(skip_locked=True).all()
 
     released_count = 0
     total_amount_released = 0.0
@@ -2866,7 +3034,8 @@ def get_project_bounties(project_id: str, requester_user_id: str = Query(...), d
 @router.post("/conversions/{conversion_id}/review", dependencies=[Depends(require_internal_caller)])
 def review_conversion(conversion_id: str, req: ReviewConversionRequest, db: Session = Depends(get_db)):
     """Merchant reviews a submitted proof and releases escrow payout or rejects with note."""
-    conv = db.query(BountyConversionDB).filter(BountyConversionDB.id == conversion_id).first()
+    # Row lock: the 72h auto-release worker may be releasing the same conversion right now.
+    conv = db.query(BountyConversionDB).filter(BountyConversionDB.id == conversion_id).with_for_update().first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversion record not found")
     bounty = db.query(CampaignBountyDB).filter(CampaignBountyDB.id == conv.bounty_id).first()
