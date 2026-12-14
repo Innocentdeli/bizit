@@ -14,6 +14,7 @@ from organism.mailer import send_transactional_email
 from organism.sms import send_sms
 from organism import bizitpay
 from organism import meta_ads
+from organism.review_deadline import gig_review_deadline
 
 logger = logging.getLogger("marketing_os")
 # Server-to-server only: these routes trust user ids in the request and some make outbound probes
@@ -88,6 +89,10 @@ class WorkOrderGigDB(Base):
     dispute_status = Column(String, default="none") # none | disputed | arbitrated_approved | arbitrated_upheld
     dispute_reason = Column(Text, nullable=True)
     arbitration_verdict = Column(Text, nullable=True)
+    review_started_at = Column(DateTime, nullable=True)  # when it started waiting for the merchant
+    reminders_sent = Column(Integer, default=0)          # 0-3: day 3, 7 and 12 reminders
+    admin_review_at = Column(DateTime, nullable=True)    # passed the 14-day deadline; in MoniGrot's review queue
+    decided_by = Column(String, nullable=True)           # merchant | admin:<user id>
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -238,7 +243,9 @@ def _ensure_schema_migrations():
                     conn.execute(text(f"ALTER TABLE marketing_os_approval_gates ADD COLUMN {col} {col_t}"))
 
         gig_cols = {c["name"] for c in inspector.get_columns("marketing_os_gigs")}
-        for col, col_t in [("dispute_status", "VARCHAR DEFAULT 'none'"), ("dispute_reason", "TEXT"), ("arbitration_verdict", "TEXT")]:
+        for col, col_t in [("dispute_status", "VARCHAR DEFAULT 'none'"), ("dispute_reason", "TEXT"), ("arbitration_verdict", "TEXT"),
+                           ("review_started_at", "TIMESTAMP"), ("reminders_sent", "INTEGER DEFAULT 0"),
+                           ("admin_review_at", "TIMESTAMP"), ("decided_by", "VARCHAR")]:
             if col not in gig_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_gigs ADD COLUMN {col} {col_t}"))
@@ -763,6 +770,10 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
     count = max(1, req.target_count)
     cac_ceiling = round(req.budget_total / count, 2)
 
+    if req.team_roster:
+        from routers.review_queue import OVERDUE_MESSAGE, has_overdue_reviews
+        if has_overdue_reviews(db, req.user_id):
+            raise HTTPException(status_code=409, detail=OVERDUE_MESSAGE)
     if req.goal_id:
         _goal_for_campaign(db, req.goal_id, req.user_id, req.budget_total, req.budget_currency)
     project = MarketingProjectDB(
@@ -958,6 +969,7 @@ async def get_project_detail(project_id: str, requester_user_id: str = Query(...
                 "deadline": g.deadline, "status": g.status, "assigned_talent_id": g.assigned_talent_id,
                 "deliverable_url": g.deliverable_url,
                 "ai_quality_audit": _parse_audit(g.ai_quality_audit),
+                **gig_review_deadline(g),
             }
             for g in gigs
         ],
@@ -984,10 +996,11 @@ CLEARED_GIG_STATUSES = ("merchant_approved", "payout_pending_bank_details", "pay
 FINAL_GIG_STATUSES = CLEARED_GIG_STATUSES + ("paid",)
 
 
-def _clear_gig_for_payout(db: Session, gig: "WorkOrderGigDB") -> None:
+def _clear_gig_for_payout(db: Session, gig: "WorkOrderGigDB", decided_by: str = "merchant") -> None:
     """Approve a gig: its budget joins the creator's cleared balance and any
     open payout gate for it is closed so it can't be approved a second time."""
     gig.status = "merchant_approved"
+    gig.decided_by = decided_by
     now = datetime.utcnow()
     gates = db.query(ApprovalGateDB).filter(
         ApprovalGateDB.gig_id == gig.id,
@@ -1368,6 +1381,9 @@ async def submit_gig_deliverable(gig_id: str, req: SubmitGigRequest, db: Session
     gig.status = "ai_approved" if approved else "revision_requested"
 
     if approved:
+        gig.review_started_at = datetime.utcnow()
+        gig.reminders_sent = 0
+        gig.admin_review_at = None
         gate = ApprovalGateDB(
             project_id=gig.project_id, user_id=gig.user_id,
             title=f"Approve {gig.role_needed} Deliverable: {gig.title}",
@@ -2288,6 +2304,9 @@ async def appeal_gig_deliverable(gig_id: str, req: AppealGigRequest, db: Session
         # in the merchant's approvals; they decide. One appeal per piece of work.
         gig.status = "ai_approved"
         gig.dispute_status = "arbitrated_approved"
+        gig.review_started_at = datetime.utcnow()  # a fresh 14 days for the merchant
+        gig.reminders_sent = 0
+        gig.admin_review_at = None
         db.add(ApprovalGateDB(
             project_id=gig.project_id, user_id=gig.user_id,
             title=f"Look again: {gig.title}",

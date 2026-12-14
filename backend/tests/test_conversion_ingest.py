@@ -1,7 +1,7 @@
 """
 Sale attribution from store webhooks (/network/conversions/ingest): only the bounty owner's
 webhook can attribute, each order counts once, and nothing is paid until the merchant
-approves it. After 72 hours the merchant is reminded, once; nothing pays by itself.
+approves it, or the 14-day rule settles it (see test_review_deadlines.py).
 """
 import uuid
 from datetime import datetime, timedelta
@@ -113,12 +113,13 @@ def test_pending_sales_reserve_escrow_and_underfunded_sales_never_auto_pay(db_se
     assert third["status"] == "insufficient_escrow" and third["auto_release_at"] is None
 
 
-def test_after_72h_the_merchant_is_reminded_once_and_nothing_pays(db_session):
+def test_after_3_days_the_merchant_is_reminded_once_and_nothing_pays(db_session):
     from routers.marketing_network import NetworkNotificationDB as NotificationDB
     b, c = _bounty(db_session)
     r = _ingest(db_session, c.tracking_code, order="late")
     conv = db_session.get(BountyConversionDB, r["conversion_id"])
     conv.created_at = datetime.utcnow() - timedelta(hours=73)
+    conv.review_started_at = conv.created_at
     conv.auto_release_at = datetime.utcnow() - timedelta(minutes=1)  # an older row scheduled the old way
     db_session.commit()
     before = _wallet_balance(db_session, "creator_1")

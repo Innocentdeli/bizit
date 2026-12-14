@@ -15,7 +15,7 @@ sys.path.append(os.path.abspath(os.path.dirname(__file__)))
 # Import Routers
 from routers import search, chat, business, map_intel, admin, market_intel, reviews, analytics, recommendations, monetization, ranking, integrations, data_pipeline, ads, ai_kernel, ecosystem, autonomous_executive, organism, inquiries, appointments, social, auth, boardroom
 from routers import brand, growth_loop, scale_mode, simulation, execution_hub
-from routers import marketing_network, marketing_os, federated_intelligence, data_sovereignty, store_connectors, whatsapp, attribution_capi, team_rbac
+from routers import marketing_network, marketing_os, review_queue, federated_intelligence, data_sovereignty, store_connectors, whatsapp, attribution_capi, team_rbac
 from organism.scheduler import start_organism, stop_organism
 from auth.internal import internal_caller_status
 
@@ -120,6 +120,7 @@ app.include_router(simulation.router, prefix="/simulation", tags=["📊 Monte Ca
 app.include_router(execution_hub.router, prefix="/execution-hub", tags=["🚀 Sovereign Execution Hub"])
 app.include_router(marketing_network.router, prefix="/network", tags=["🌐 Global Marketing Network"])
 app.include_router(marketing_os.router, prefix="/marketing-os", tags=["🧠 Autonomous Marketing OS"])
+app.include_router(review_queue.router, prefix="/admin", tags=["Review queue"])
 app.include_router(federated_intelligence.router, prefix="/federated", tags=["🧠 Federated Growth Intelligence"])
 app.include_router(data_sovereignty.router, prefix="/sovereignty", tags=["🛡️ Data Sovereignty & Custom SMTP"])
 app.include_router(store_connectors.router, prefix="/store", tags=["🛒 1-Click Store & Payment Connectors"])

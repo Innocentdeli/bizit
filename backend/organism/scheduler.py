@@ -124,15 +124,15 @@ def start_organism():
         replace_existing=True,
     )
 
-    # ── Review reminders: nudge merchants about work waiting more than 72h (never pays) ──
+    # ── Review deadlines: reminders on day 3, 7, 12; day 14 pays agreed tracked sales or queues for the team ──
     def _run_escrow_auto_release_cycle():
         from database.database import SessionLocal
         from routers.marketing_network import process_auto_releases
         db = SessionLocal()
         try:
             res = process_auto_releases(db)
-            if res.get("reminded", 0) > 0:
-                logger.info(f"[REVIEW REMINDERS] Reminded merchants about {res['reminded']} waiting submissions")
+            if res.get("reminded", 0) or res.get("processed", 0) or res.get("sent_to_team", 0):
+                logger.info(f"[REVIEW DEADLINES] reminded={res['reminded']} paid={res.get('processed', 0)} to_team={res.get('sent_to_team', 0)}")
         except Exception as e:
             logger.warning(f"[ESCROW ARBITER] Cycle error: {e}")
         finally:
@@ -142,7 +142,7 @@ def start_organism():
         _run_escrow_auto_release_cycle,
         trigger=IntervalTrigger(minutes=15),
         id="escrow_auto_release_cycle",
-        name="Review reminders (72h)",
+        name="Review deadlines (14 days)",
         replace_existing=True,
     )
 
