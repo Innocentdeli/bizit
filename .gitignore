@@ -44,3 +44,6 @@ startup_error*.txt
 organism_state.json
 test_batch.zip
 gemini_models_full.txt
+
+# The web app lives in its own repo (github.com/Innocentdeli/monigrot-web)
+dima/
