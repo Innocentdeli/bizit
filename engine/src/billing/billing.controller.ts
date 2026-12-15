@@ -7,6 +7,14 @@ import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { BillingService } from './billing.service';
 
+/** The web app's address. Production must set FRONTEND_URL; localhost is only for development. */
+function frontendUrl(): string {
+  const url = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+  if (url) return url;
+  if (process.env.NODE_ENV === 'production') return 'https://monigrot.com';
+  return 'http://localhost:3000';
+}
+
 @Controller('billing')
 export class BillingController {
   private readonly logger = new Logger(BillingController.name);
@@ -50,23 +58,39 @@ export class BillingController {
       userEmail: string;
       userName: string;
       planId: string;
-      provider: 'stripe' | 'paystack' | 'flutterwave';
+      provider: 'stripe' | 'paystack' | 'flutterwave' | 'bizitpay';
       couponCode?: string;
     },
   ) {
-    const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const baseUrl = frontendUrl();
     return this.billingService.createCheckout({
       ...body,
       successUrl: `${baseUrl}/portal/billing?success=1`,
       cancelUrl: `${baseUrl}/portal/billing?canceled=1`,
+      // BizitPay adds ?reference=…&status=… itself; the billing page then confirms the payment.
+      returnUrl: `${baseUrl}/portal/billing`,
     });
+  }
+
+  // ─── BizitPay (called by the web app: checkout return + forwarded webhooks) ────
+
+  @Post('bizitpay/payments/:reference/sync')
+  @HttpCode(200)
+  syncBizitpayPayment(@Param('reference') reference: string, @Body() body: { userId?: string }) {
+    return this.billingService.syncBizitpayPayment(reference, body?.userId || undefined);
+  }
+
+  @Post('bizitpay/subscriptions/:id/sync')
+  @HttpCode(200)
+  syncBizitpaySubscription(@Param('id') id: string) {
+    return this.billingService.syncBizitpaySubscription(id);
   }
 
   // ─── Stripe Customer Portal ───────────────────────────────────────────────────
 
   @Post('portal/:userId')
   createPortalSession(@Param('userId') userId: string) {
-    const baseUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const baseUrl = frontendUrl();
     return this.billingService.createStripePortalSession(userId, `${baseUrl}/portal/billing`);
   }
 

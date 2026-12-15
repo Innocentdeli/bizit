@@ -3,6 +3,10 @@ import { PrismaService } from '../prisma.service';
 import { StripeService } from './providers/stripe.service';
 import { PaystackService } from './providers/paystack.service';
 import { FlutterwaveService } from './providers/flutterwave.service';
+import { BizitpayService } from './providers/bizitpay.service';
+import { PLAN_PAYMENT_TYPE, periodEndFrom, planPaymentProblem, statusFromBizitpay } from './bizitpay-billing';
+
+const PAYMENTS_UNAVAILABLE = "Paying for a plan isn't available right now. Please try again later.";
 
 /**
  * Current subscription plans (decided 2026-12-11). Naira first, via Paystack;
@@ -30,6 +34,7 @@ export class BillingService {
     private stripeService: StripeService,
     private paystackService: PaystackService,
     private flutterwaveService: FlutterwaveService,
+    private bizitpayService: BizitpayService,
   ) {}
 
   // ─── Plans ──────────────────────────────────────────────────────────────────
@@ -65,9 +70,16 @@ export class BillingService {
 
   // ─── Subscription ────────────────────────────────────────────────────────────
 
+  /** The plan the user is on: an active (or past-due) one first; an unpaid checkout only if there's nothing else. */
   async getSubscription(userId: string) {
+    const current = await this.prisma.subscription.findFirst({
+      where: { userId, status: { in: ['active', 'past_due'] } },
+      include: { plan: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (current) return current;
     return this.prisma.subscription.findFirst({
-      where: { userId, status: { in: ['active', 'past_due', 'incomplete'] } },
+      where: { userId, status: 'incomplete' },
       include: { plan: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -95,18 +107,21 @@ export class BillingService {
     userEmail: string;
     userName: string;
     planId: string;
-    provider: 'stripe' | 'paystack' | 'flutterwave';
+    provider: 'stripe' | 'paystack' | 'flutterwave' | 'bizitpay';
     couponCode?: string;
     successUrl: string;
     cancelUrl: string;
+    returnUrl: string;
   }) {
     const plan = await this.prisma.subscriptionPlan.findUnique({ where: { id: opts.planId } });
     if (!plan || !isCurrentPlan(plan)) throw new NotFoundException('Plan not found.');
-    // Naira plans are paid with Paystack, US-dollar plans with Stripe.
-    const expectedProvider = plan.currency === 'ngn' ? 'paystack' : 'stripe';
-    if (opts.provider !== expectedProvider) {
+    // Naira plans are paid through BizitPay ("paystack" is the older name the web app still sends),
+    // US-dollar plans by card with Stripe.
+    const provider = opts.provider === 'paystack' ? 'bizitpay' : opts.provider;
+    const expectedProvider = plan.currency === 'ngn' ? 'bizitpay' : 'stripe';
+    if (provider !== expectedProvider) {
       throw new BadRequestException(
-        plan.currency === 'ngn' ? 'Naira plans are paid with Paystack.' : 'US-dollar plans are paid by card with Stripe.',
+        plan.currency === 'ngn' ? 'Naira plans are paid through BizitPay.' : 'US-dollar plans are paid by card.',
       );
     }
 
@@ -130,32 +145,50 @@ export class BillingService {
       return { type: 'free', subscriptionId: sub.id };
     }
 
-    if (opts.provider === 'stripe') {
+    if (provider === 'bizitpay') {
+      if (!this.bizitpayService.configured()) throw new BadRequestException(PAYMENTS_UNAVAILABLE);
+      // Unpaid checkouts the user walked away from are replaced by this one.
+      await this.prisma.subscription.deleteMany({ where: { userId: opts.userId, status: 'incomplete' } });
+      const sub = await this.prisma.subscription.create({
+        data: { userId: opts.userId, planId: plan.id, status: 'incomplete', provider: 'bizitpay' },
+      });
+      try {
+        const { checkoutUrl, reference } = await this.bizitpayService.initializeRecurring({
+          amount: finalPrice,
+          currency: plan.currency,
+          callbackUrl: opts.returnUrl,
+          planName: plan.name,
+          customerEmail: opts.userEmail?.includes('@') ? opts.userEmail : undefined,
+          customerName: opts.userName || undefined,
+          metadata: {
+            type: PLAN_PAYMENT_TYPE,
+            user_id: opts.userId,
+            engine_subscription_id: sub.id,
+            plan_id: plan.id,
+            expected_amount: String(finalPrice),
+            ...(coupon ? { coupon_id: String(coupon.id) } : {}),
+          },
+        });
+        // Until it is paid, the row remembers its checkout reference.
+        await this.prisma.subscription.update({ where: { id: sub.id }, data: { providerSubscriptionId: reference } });
+        return { type: 'redirect', url: checkoutUrl, reference, provider: 'bizitpay' };
+      } catch (err) {
+        await this.prisma.subscription.delete({ where: { id: sub.id } }).catch(() => null);
+        this.logger.error(`BizitPay checkout failed: ${String(err)}`);
+        throw new BadRequestException(PAYMENTS_UNAVAILABLE);
+      }
+    }
+
+    // Stripe has a pretend checkout for local development; never offer it in production.
+    if (this.stripeService.isMock() && process.env.NODE_ENV === 'production') throw new BadRequestException(PAYMENTS_UNAVAILABLE);
+
+    if (provider === 'stripe') {
       const { url, sessionId } = await this.stripeService.createCheckoutSession({
         planName: plan.name, priceUnitAmount: finalPrice,
         currency: plan.currency, interval: plan.interval as 'month' | 'year',
         userId: opts.userId, successUrl: opts.successUrl, cancelUrl: opts.cancelUrl,
       });
       return { type: 'redirect', url, sessionId, provider: 'stripe' };
-    }
-
-    if (opts.provider === 'paystack') {
-      const { url, reference } = await this.paystackService.initializeTransaction({
-        email: opts.userEmail, amount: finalPrice,
-        currency: plan.currency, callbackUrl: opts.successUrl,
-        userId: opts.userId, planName: plan.name,
-      });
-      return { type: 'redirect', url, reference, provider: 'paystack' };
-    }
-
-    if (opts.provider === 'flutterwave') {
-      const { url, txRef } = await this.flutterwaveService.createPaymentLink({
-        amount: finalPrice, currency: plan.currency,
-        email: opts.userEmail, name: opts.userName,
-        userId: opts.userId, planName: plan.name,
-        redirectUrl: opts.successUrl,
-      });
-      return { type: 'redirect', url, txRef, provider: 'flutterwave' };
     }
 
     throw new BadRequestException('Invalid payment provider.');
@@ -296,6 +329,137 @@ export class BillingService {
       }
     }
     return { ok: true };
+  }
+
+  // ─── BizitPay plan payments ──────────────────────────────────────────────────
+
+  /**
+   * Activates the plan a BizitPay checkout paid for. Called when the merchant comes back from
+   * checkout (with their userId) and from BizitPay's payment webhook. Safe to call repeatedly.
+   */
+  async syncBizitpayPayment(reference: string, expectedUserId?: string) {
+    const ref = String(reference || '').trim();
+    if (!ref) return { status: 'not_found' as const };
+
+    const alreadyPaid = await this.prisma.payment.findFirst({
+      where: { provider: 'bizitpay', transactionId: ref },
+      include: { invoice: { include: { subscription: { include: { plan: true } } } } },
+    });
+    if (alreadyPaid) {
+      const sub = alreadyPaid.invoice.subscription;
+      if (expectedUserId && sub?.userId !== expectedUserId) return { status: 'not_found' as const };
+      return { status: 'active' as const, plan: sub?.plan?.name ?? null };
+    }
+
+    const pending = await this.prisma.subscription.findFirst({
+      where: { provider: 'bizitpay', status: 'incomplete', providerSubscriptionId: ref },
+      include: { plan: true },
+    });
+    if (!pending || (expectedUserId && pending.userId !== expectedUserId)) return { status: 'not_found' as const };
+
+    const payment = await this.bizitpayService.getPayment(ref);
+    const meta = payment?.metadata || {};
+    const expectedAmount = Number(meta.expected_amount ?? pending.plan.price);
+    const problem = planPaymentProblem(payment, {
+      subscriptionId: pending.id,
+      userId: pending.userId,
+      amount: Number.isFinite(expectedAmount) ? expectedAmount : pending.plan.price,
+      currency: pending.plan.currency,
+    });
+    if (problem) {
+      if (problem.startsWith('not_paid')) return { status: 'pending' as const };
+      this.logger.warn(`BizitPay payment ${ref} not accepted for plan: ${problem}`);
+      return { status: 'rejected' as const };
+    }
+
+    const bizitpaySubId = payment!.subscriptionId || null;
+    const bizitpaySub = bizitpaySubId ? await this.bizitpayService.getSubscription(bizitpaySubId).catch(() => null) : null;
+    const now = new Date();
+    const periodEnd = periodEndFrom(bizitpaySub, now);
+    const paidAmount = Number(payment!.amount);
+
+    // A new plan replaces the old one; the old BizitPay plan stops renewing.
+    const replaced = await this.prisma.subscription.findMany({
+      where: { userId: pending.userId, status: { in: ['active', 'past_due'] }, id: { not: pending.id } },
+    });
+
+    let activated = false;
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.subscription.updateMany({
+        where: { id: pending.id, status: 'incomplete' },
+        data: { status: 'active', providerSubscriptionId: bizitpaySubId ?? ref, currentPeriodEnd: periodEnd },
+      });
+      if (claimed.count === 0) return; // another request activated it first
+      activated = true;
+      if (replaced.length) {
+        await tx.subscription.updateMany({ where: { id: { in: replaced.map((r) => r.id) } }, data: { status: 'canceled' } });
+      }
+      const invoice = await tx.invoice.create({
+        data: { userId: pending.userId, subscriptionId: pending.id, amount: paidAmount, currency: pending.plan.currency, status: 'paid' },
+      });
+      await tx.payment.create({
+        data: { invoiceId: invoice.id, amount: paidAmount, provider: 'bizitpay', status: 'succeeded', transactionId: ref },
+      });
+      if (meta.coupon_id) {
+        await tx.coupon.update({ where: { id: String(meta.coupon_id) }, data: { timesUsed: { increment: 1 } } });
+      }
+    });
+
+    if (activated) {
+      for (const old of replaced) {
+        if (old.provider === 'bizitpay' && old.providerSubscriptionId) {
+          await this.bizitpayService.cancelSubscription(old.providerSubscriptionId).catch((err) =>
+            this.logger.error(`Could not stop renewal of BizitPay subscription ${old.providerSubscriptionId}: ${String(err)}`),
+          );
+        }
+      }
+      this.logger.log(`Plan ${pending.plan.name} active for user ${pending.userId} until ${periodEnd.toISOString()}`);
+    }
+    return { status: 'active' as const, plan: pending.plan.name };
+  }
+
+  /**
+   * Follows a BizitPay subscription after a renewal, failed renewal or cancellation webhook:
+   * re-reads it from BizitPay and mirrors its status and paid period.
+   */
+  async syncBizitpaySubscription(bizitpaySubscriptionId: string) {
+    const id = String(bizitpaySubscriptionId || '').trim();
+    if (!id) return { status: 'not_found' as const };
+    const local = await this.prisma.subscription.findFirst({
+      where: { provider: 'bizitpay', providerSubscriptionId: id },
+      include: { plan: true },
+    });
+    if (!local) return { status: 'not_found' as const };
+
+    const remote = await this.bizitpayService.getSubscription(id);
+    if (!remote) return { status: 'not_found' as const };
+
+    // A plan we already replaced stays canceled whatever BizitPay says.
+    const status = local.status === 'canceled' ? 'canceled' : statusFromBizitpay(remote.status);
+    const periodEnd = remote.currentPeriodEnd ? new Date(remote.currentPeriodEnd) : local.currentPeriodEnd;
+    const renewed =
+      status === 'active' &&
+      !!periodEnd &&
+      !!local.currentPeriodEnd &&
+      periodEnd.getTime() > local.currentPeriodEnd.getTime() + 24 * 3600 * 1000;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.subscription.update({ where: { id: local.id }, data: { status, currentPeriodEnd: periodEnd } });
+      if (renewed) {
+        const renewalRef = `renewal:${id}:${periodEnd!.toISOString().slice(0, 10)}`;
+        const exists = await tx.payment.findFirst({ where: { provider: 'bizitpay', transactionId: renewalRef } });
+        if (!exists) {
+          const amount = Number(remote.amount);
+          const invoice = await tx.invoice.create({
+            data: { userId: local.userId, subscriptionId: local.id, amount, currency: local.plan.currency, status: 'paid' },
+          });
+          await tx.payment.create({
+            data: { invoiceId: invoice.id, amount, provider: 'bizitpay', status: 'succeeded', transactionId: renewalRef },
+          });
+        }
+      }
+    });
+    return { status };
   }
 
   // ─── Stripe Portal ────────────────────────────────────────────────────────────
