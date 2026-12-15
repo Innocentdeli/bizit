@@ -131,6 +131,8 @@ class ApprovalGateDB(Base):
     gig_id = Column(String, nullable=True)                # set for approve_gig_payout gates, to route real payouts
     details = Column(Text, nullable=True)                 # JSON: what exactly was approved (ad_launch: platform, daily budget, days, ad)
     consumed_at = Column(DateTime, nullable=True)         # ad_launch: set when the approval was used to launch; one launch per approval
+    decided_by = Column(String, nullable=True)            # "merchant" or "grot" (organism/autonomy.py)
+    auto_attempts = Column(Integer, default=0)            # Grot's tries to carry out an ad decision it made
     reviewed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -145,6 +147,7 @@ class AutonomySettingsDB(Base):
     require_ad_spend_approval = Column(Boolean, default=True)
     require_copy_approval = Column(Boolean, default=False)
     require_distributor_approval = Column(Boolean, default=False)
+    confirmed_at = Column(DateTime, nullable=True)  # when the merchant saved a choice; nothing is automatic before that
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -260,10 +263,16 @@ def _ensure_schema_migrations():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE marketing_os_approval_gates ADD COLUMN gig_id VARCHAR"))
             logger.info("[marketing_os] Added gig_id column to marketing_os_approval_gates")
-        for col, col_t in [("details", "TEXT"), ("consumed_at", "TIMESTAMP")]:
+        for col, col_t in [("details", "TEXT"), ("consumed_at", "TIMESTAMP"), ("decided_by", "VARCHAR"),
+                           ("auto_attempts", "INTEGER DEFAULT 0")]:
             if col not in gate_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_approval_gates ADD COLUMN {col} {col_t}"))
+
+        auto_cols = {c["name"] for c in inspector.get_columns("marketing_os_autonomy")}
+        if "confirmed_at" not in auto_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE marketing_os_autonomy ADD COLUMN confirmed_at TIMESTAMP"))
 
         gig_cols = {c["name"] for c in inspector.get_columns("marketing_os_gigs")}
         for col, col_t in [("dispute_status", "VARCHAR DEFAULT 'none'"), ("dispute_reason", "TEXT"), ("arbitration_verdict", "TEXT"),
@@ -1126,6 +1135,7 @@ async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Sessi
     if gate.status != "pending_merchant":
         raise HTTPException(status_code=409, detail="This approval has already been resolved.")
 
+    gate.decided_by = "merchant"
     if req.action == "approve" and gate.action_type == "approve_gig_payout" and gate.gig_id:
         gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gate.gig_id).with_for_update().first()
         if gig and gig.status not in FINAL_GIG_STATUSES:
@@ -1519,6 +1529,14 @@ async def submit_gig_deliverable(gig_id: str, req: SubmitGigRequest, db: Session
             cost_amount=gig.budget, risk_level="low", status="pending_merchant",
         )
         db.add(gate)
+        db.flush()
+        # Merchant's settings may let Grot approve work that passed the check, under their limit.
+        from organism.autonomy import may_auto_approve, policy_for, approve_as_grot
+        if may_auto_approve(policy_for(db, gig.user_id), "approve_gig_payout", gig.budget or 0.0):
+            project = db.query(MarketingProjectDB).filter(MarketingProjectDB.id == gig.project_id).first()
+            # Clear first (closes the flushed pending gate and books the spend), then record Grot's decision.
+            _clear_gig_for_payout(db, gig, decided_by="grot")
+            approve_as_grot(db, gate, project.budget_currency if project else None)
 
     db.commit()
     return {"status": "submitted", "gig_id": gig.id, "gig_status": gig.status, "ai_audit": audit}
@@ -1671,7 +1689,59 @@ async def get_creator_stats(talent_id: str, db: Session = Depends(get_db)):
         "capability_scores": capability_scores,
     }
 
-@router.get("/autonomy/{user_id}")
+# ── Grot's own decisions that the web app carries out (ad accounts live there) ──
+
+@router.get("/autonomy/pending-actions", dependencies=[Depends(require_internal_caller)])
+async def autonomy_pending_actions(db: Session = Depends(get_db)):
+    """Ad approvals Grot made that haven't been carried out yet (set up the ad / stop the ad)."""
+    from organism.autonomy import MAX_AUTO_ATTEMPTS
+    since = datetime.utcnow() - timedelta(days=7)
+    gates = db.query(ApprovalGateDB).filter(
+        ApprovalGateDB.status == "approved",
+        ApprovalGateDB.decided_by == "grot",
+        ApprovalGateDB.consumed_at.is_(None),
+        ApprovalGateDB.action_type.in_(("ad_launch", "ad_pause")),
+        ApprovalGateDB.created_at >= since,
+    ).order_by(ApprovalGateDB.created_at).limit(50).all()
+    return {"actions": [
+        {"gate_id": g.id, "user_id": g.user_id, "project_id": g.project_id, "action_type": g.action_type}
+        for g in gates if (g.auto_attempts or 0) < MAX_AUTO_ATTEMPTS
+    ]}
+
+
+class AutonomyActionFailed(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.post("/autonomy/actions/{gate_id}/failed", dependencies=[Depends(require_internal_caller)])
+async def autonomy_action_failed(gate_id: str, req: AutonomyActionFailed, db: Session = Depends(get_db)):
+    """Grot couldn't carry out its decision. After a few tries the approval goes back to the merchant."""
+    from organism.autonomy import MAX_AUTO_ATTEMPTS
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
+    if not gate or gate.decided_by != "grot" or gate.status != "approved" or gate.consumed_at is not None:
+        raise HTTPException(status_code=404, detail="Not found")
+    gate.auto_attempts = (gate.auto_attempts or 0) + 1
+    handed_back = gate.auto_attempts >= MAX_AUTO_ATTEMPTS
+    if handed_back:
+        gate.status = "pending_merchant"
+        gate.decided_by = None
+        gate.reviewed_at = None
+        what = "stop the ad" if gate.action_type == "ad_pause" else "set up the ad"
+        try:
+            from routers.marketing_network import _create_notification
+            _create_notification(
+                db=db, user_id=gate.user_id, role="merchant", notif_type="warning",
+                title="Grot needs you to look at an approval",
+                message=f"{gate.title}: Grot couldn't {what} on your ad account. Check your ad account in Settings, then approve it again.",
+            )
+        except Exception as e:
+            logger.info(f"[autonomy] notify skipped: {e}")
+    logger.info(f"[autonomy] gate {gate_id} failed attempt {gate.auto_attempts}: {(req.reason or '')[:200]}")
+    db.commit()
+    return {"ok": True, "handed_back": handed_back}
+
+
+@router.get("/autonomy/{user_id}", dependencies=[Depends(require_internal_caller)])
 async def get_autonomy_settings(user_id: str, db: Session = Depends(get_db)):
     settings = db.query(AutonomySettingsDB).filter(AutonomySettingsDB.user_id == user_id).first()
     if not settings:
@@ -1686,6 +1756,8 @@ async def get_autonomy_settings(user_id: str, db: Session = Depends(get_db)):
         "require_ad_spend_approval": settings.require_ad_spend_approval,
         "require_copy_approval": settings.require_copy_approval,
         "require_distributor_approval": settings.require_distributor_approval,
+        # Until the merchant saves a choice, Grot asks about everything (organism/autonomy.py).
+        "confirmed": settings.confirmed_at is not None,
     }
 
 # ?? Item 8: ROI Tracker & Marketing Efficiency Score ??????????????????????????
@@ -2306,6 +2378,7 @@ async def update_autonomy_settings(user_id: str, req: UpdateAutonomyRequest, db:
     settings.require_ad_spend_approval = req.require_ad_spend_approval
     settings.require_copy_approval = req.require_copy_approval
     settings.require_distributor_approval = req.require_distributor_approval
+    settings.confirmed_at = datetime.utcnow()
     db.commit()
     db.refresh(settings)
 
@@ -2317,7 +2390,8 @@ async def update_autonomy_settings(user_id: str, req: UpdateAutonomyRequest, db:
         "require_ad_spend_approval": settings.require_ad_spend_approval,
         "require_copy_approval": settings.require_copy_approval,
         "require_distributor_approval": settings.require_distributor_approval,
-        "message": f"Autonomy configuration saved at {settings.autonomy_level}%."
+        "confirmed": True,
+        "message": "Saved.",
     }
 
 # ── Tier 6: Creator Studio Multi-Rail Payouts & Dispute Arbitration ────────────

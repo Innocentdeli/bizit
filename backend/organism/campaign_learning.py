@@ -66,7 +66,9 @@ def _open_gate(db: Session, project_id: str, action_type: str, key: str, value: 
     from routers.marketing_os import ApprovalGateDB, _gate_details
     for g in db.query(ApprovalGateDB).filter(
         ApprovalGateDB.project_id == project_id, ApprovalGateDB.action_type == action_type,
-        ApprovalGateDB.status == "pending_merchant",
+        # waiting for the merchant, or approved (by them or Grot) and not carried out yet
+        (ApprovalGateDB.status == "pending_merchant")
+        | ((ApprovalGateDB.status == "approved") & ApprovalGateDB.consumed_at.is_(None)),
     ).all():
         if (_gate_details(g) or {}).get(key) == value:
             return True
@@ -158,7 +160,7 @@ def _ask_to_stop_ad(db: Session, project, dep, label: str, v: str, cur: Optional
     else:
         each = _money((dep.spend or 0.0) / max(dep.conversions or 1.0, 1.0), cur)
         why = f"It has spent {spent} at {each} per customer, above your limit of {_money(limit, cur)}."
-    db.add(ApprovalGateDB(
+    gate = ApprovalGateDB(
         project_id=project.id, user_id=project.user_id,
         title=f"Stop the ad on {label}",
         action_type="ad_pause",
@@ -166,8 +168,11 @@ def _ask_to_stop_ad(db: Session, project, dep, label: str, v: str, cur: Optional
         cost_amount=0.0, risk_level="low", status="pending_merchant",
         details=json.dumps({"deployment_id": dep.id, "platform": dep.platform,
                             "platform_campaign_id": dep.platform_campaign_id}),
-    ))
+    )
+    db.add(gate)
     db.flush()  # sessions don't autoflush; later checks in this pass must see it
+    from organism.autonomy import maybe_auto_approve
+    maybe_auto_approve(db, gate, cur)
 
 
 def _ask_to_run_more(db: Session, project, dep, label: str) -> bool:
@@ -190,7 +195,7 @@ def _ask_to_run_more(db: Session, project, dep, label: str) -> bool:
     amount = round(daily * days, 2)
     cur = project.budget_currency or "NGN"
     details.update({"daily_budget": daily, "days": days, "campaign_name": f"{project.title} (more)"[:120]})
-    db.add(ApprovalGateDB(
+    gate = ApprovalGateDB(
         project_id=project.id, user_id=project.user_id,
         title=f"Run more ads on {label}",
         action_type="ad_launch",
@@ -198,8 +203,11 @@ def _ask_to_run_more(db: Session, project, dep, label: str) -> bool:
                      f"{cur} {daily:,.0f} a day for {days} days ({cur} {amount:,.0f} in total), billed to your ad account."),
         cost_amount=amount, risk_level="high", status="pending_merchant",
         details=json.dumps(details),
-    ))
+    )
+    db.add(gate)
     db.flush()
+    from organism.autonomy import maybe_auto_approve
+    maybe_auto_approve(db, gate, cur)
     return True
 
 

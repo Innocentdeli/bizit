@@ -209,7 +209,11 @@ async def _launch_ads(db: Session, project, step) -> bool:
     ).order_by(ApprovalGateDB.created_at.desc()).all()
     if any(g.status == "pending_merchant" for g in gates):
         return _set(step, "waiting", "Your ad is ready. Approve it under Approvals to launch it.", "merchant")
-    if any(g.status == "approved" and not g.consumed_at for g in gates):
+    waiting = [g for g in gates if g.status == "approved" and not g.consumed_at]
+    if waiting:
+        from organism.autonomy import MAX_AUTO_ATTEMPTS
+        if any(g.decided_by == "grot" and (g.auto_attempts or 0) < MAX_AUTO_ATTEMPTS for g in waiting):
+            return _set(step, "waiting", "Grot approved your ad (under your limit) and is setting it up.", None)
         return _set(step, "waiting", "Approved. Open the Ads tab to finish launching it.", "merchant")
     if any(g.status == "rejected" for g in gates):
         return _set(step, "skipped", "You turned down the ad. You can still launch one from the Ads tab.")
@@ -238,11 +242,16 @@ async def _launch_ads(db: Session, project, step) -> bool:
         audience_countries=["NG"],
     )
     try:
-        await request_ad_launch(project.id, req, db)
+        created = await request_ad_launch(project.id, req, db)
     except Exception as e:  # e.g. the budget changed under us; try again next cycle
         step.last_error = str(e)[:300]
         return _set(step, "waiting", "Preparing your ad. This can take a few minutes.", None)
     db.refresh(project)
+    from organism.autonomy import maybe_auto_approve
+    from routers.marketing_os import ApprovalGateDB
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == created.get("gate_id")).first()
+    if gate and maybe_auto_approve(db, gate, project.budget_currency):
+        return _set(step, "waiting", f"Grot approved your ad on {AD_PLATFORMS[platform]} (under your limit) and is setting it up.", None)
     _notify(db, project.user_id, "Your ad is ready to approve",
             f"Grot prepared an ad on {AD_PLATFORMS[platform]} for '{project.title}'. Approve it to launch it.")
     return _set(step, "waiting", f"Your ad on {AD_PLATFORMS[platform]} is ready. Approve it under Approvals to launch it.", "merchant")
