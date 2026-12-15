@@ -1,15 +1,13 @@
 import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from './providers/stripe.service';
-import { PaystackService } from './providers/paystack.service';
-import { FlutterwaveService } from './providers/flutterwave.service';
 import { BizitpayService } from './providers/bizitpay.service';
 import { PLAN_PAYMENT_TYPE, periodEndFrom, planPaymentProblem, statusFromBizitpay } from './bizitpay-billing';
 
 const PAYMENTS_UNAVAILABLE = "Paying for a plan isn't available right now. Please try again later.";
 
 /**
- * Current subscription plans (decided 2026-12-11). Naira first, via Paystack;
+ * Current subscription plans (decided 2026-12-11). Naira first, via BizitPay;
  * US dollars via Stripe. Keep in step with dima/src/lib/plans.ts.
  * The marketplace fee (Starter 10%, Growth 5%) is charged on creator and
  * bounty payments, not here. Enterprise is agreed per customer.
@@ -32,8 +30,6 @@ export class BillingService {
   constructor(
     private prisma: PrismaService,
     private stripeService: StripeService,
-    private paystackService: PaystackService,
-    private flutterwaveService: FlutterwaveService,
     private bizitpayService: BizitpayService,
   ) {}
 
@@ -304,60 +300,6 @@ export class BillingService {
     return { ok: true };
   }
 
-  async handlePaystackWebhook(payload: string, hash: string) {
-    if (!this.paystackService.verifyWebhookSignature(payload, hash)) {
-      this.logger.warn('Invalid Paystack webhook signature.');
-      return { ok: false };
-    }
-    const event = JSON.parse(payload);
-    this.logger.log(`Paystack event: ${event.event}`);
-
-    if (event.event === 'charge.success') {
-      const { reference, amount, currency, metadata } = event.data;
-      const userId = metadata?.userId;
-      if (!userId) return { ok: false };
-
-      const sub = await this.prisma.subscription.findFirst({ where: { userId, status: 'incomplete' } });
-      if (sub) {
-        await this.prisma.subscription.update({ where: { id: sub.id }, data: { status: 'active', providerSubscriptionId: reference } });
-        const dbInvoice = await this.prisma.invoice.create({
-          data: { userId, subscriptionId: sub.id, amount: amount / 100, currency, status: 'paid' },
-        });
-        await this.prisma.payment.create({
-          data: { invoiceId: dbInvoice.id, amount: amount / 100, provider: 'paystack', status: 'succeeded', transactionId: reference },
-        });
-      }
-    }
-    return { ok: true };
-  }
-
-  async handleFlutterwaveWebhook(payload: string, hash: string) {
-    if (!this.flutterwaveService.verifyWebhookSignature(hash)) {
-      this.logger.warn('Invalid Flutterwave webhook signature.');
-      return { ok: false };
-    }
-    const event = JSON.parse(payload);
-    this.logger.log(`Flutterwave event: ${event.event}`);
-
-    if (event.event === 'charge.completed' && event.data.status === 'successful') {
-      const { id, amount, currency, meta } = event.data;
-      const userId = meta?.userId;
-      if (!userId) return { ok: false };
-
-      const sub = await this.prisma.subscription.findFirst({ where: { userId, status: 'incomplete' } });
-      if (sub) {
-        await this.prisma.subscription.update({ where: { id: sub.id }, data: { status: 'active', providerSubscriptionId: String(id) } });
-        const dbInvoice = await this.prisma.invoice.create({
-          data: { userId, subscriptionId: sub.id, amount, currency, status: 'paid' },
-        });
-        await this.prisma.payment.create({
-          data: { invoiceId: dbInvoice.id, amount, provider: 'flutterwave', status: 'succeeded', transactionId: String(id) },
-        });
-      }
-    }
-    return { ok: true };
-  }
-
   // ─── BizitPay plan payments ──────────────────────────────────────────────────
 
   /**
@@ -496,7 +438,7 @@ export class BillingService {
       where: { userId, provider: 'stripe' },
       orderBy: { createdAt: 'desc' },
     });
-    const customerId = sub?.providerSubscriptionId || 'mock_customer';
-    return this.stripeService.createPortalSession(customerId, returnUrl);
+    if (!sub?.providerSubscriptionId) return returnUrl;
+    return this.stripeService.createPortalSession(sub.providerSubscriptionId, returnUrl);
   }
 }

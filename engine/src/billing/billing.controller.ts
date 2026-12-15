@@ -106,26 +106,4 @@ export class BillingController {
     const raw = req.rawBody || Buffer.from(JSON.stringify(req.body));
     return this.billingService.handleStripeWebhook(raw, sig);
   }
-
-  @Public() // provider webhook: verified by its Paystack signature
-  @Post('webhook/paystack')
-  @HttpCode(200)
-  async paystackWebhook(
-    @Req() req: RawBodyRequest<Request>,
-    @Headers('x-paystack-signature') hash: string,
-  ) {
-    const raw = req.rawBody?.toString() || JSON.stringify(req.body);
-    return this.billingService.handlePaystackWebhook(raw, hash);
-  }
-
-  @Public() // provider webhook: verified by its Flutterwave hash
-  @Post('webhook/flutterwave')
-  @HttpCode(200)
-  async flutterwaveWebhook(
-    @Req() req: RawBodyRequest<Request>,
-    @Headers('verif-hash') hash: string,
-  ) {
-    const raw = req.rawBody?.toString() || JSON.stringify(req.body);
-    return this.billingService.handleFlutterwaveWebhook(raw, hash);
-  }
 }
