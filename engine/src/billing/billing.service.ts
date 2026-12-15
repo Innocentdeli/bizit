@@ -125,6 +125,8 @@ export class BillingService {
       );
     }
 
+    await this.ensureUser(opts.userId, opts.userEmail, opts.userName);
+
     let finalPrice = plan.price;
     let coupon: any = null;
     if (opts.couponCode) {
@@ -192,6 +194,31 @@ export class BillingService {
     }
 
     throw new BadRequestException('Invalid payment provider.');
+  }
+
+  /**
+   * Accounts live in the web app; billing keeps its own copy so subscriptions can point at it.
+   * Created (or its email refreshed) when the user starts a checkout.
+   */
+  private async ensureUser(userId: string, email?: string, name?: string) {
+    const realEmail = email && email.includes('@') && !email.startsWith('no-email@') ? email.trim().toLowerCase() : null;
+    const [firstName, ...rest] = String(name || '').trim().split(/\s+/);
+    const fallbackEmail = `${userId}@users.monigrot.invalid`;
+    const data = { firstName: firstName || null, lastName: rest.join(' ') || null };
+    try {
+      await this.prisma.user.upsert({
+        where: { id: userId },
+        create: { id: userId, email: realEmail ?? fallbackEmail, ...data },
+        update: realEmail ? { email: realEmail } : {},
+      });
+    } catch {
+      // The email is already on another billing record: keep this account under its own id.
+      await this.prisma.user.upsert({
+        where: { id: userId },
+        create: { id: userId, email: fallbackEmail, ...data },
+        update: {},
+      });
+    }
   }
 
   // ─── Invoices ────────────────────────────────────────────────────────────────
