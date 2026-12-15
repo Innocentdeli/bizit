@@ -7,7 +7,7 @@ import pytest
 import routers.marketing_os as mos
 from routers.marketing_os import (
     DEFAULT_CHANNEL_PCTS, MIN_CREATOR_PCT, MIN_GIG_BUDGET, SynthesizeStrategyRequest,
-    _build_team, _with_min_creator_share, synthesize_strategy,
+    _build_team, _with_min_creator_share, promoter_deal_suggestion, synthesize_strategy,
 )
 
 
@@ -75,3 +75,23 @@ def test_build_team_drops_jobs_too_small_to_offer():
     # 6,000 for creators: the 40% designer share (2,400) is too small, so the video creator gets it all
     assert [t["role"] for t in roster] == ["Video creator"]
     assert spent["field_marketing"] == 0
+
+
+def test_promoter_deal_only_for_naira_sales():
+    assert promoter_deal_suggestion("video_views", "NGN", 20000, 2000, False) is None
+    assert promoter_deal_suggestion("software_testing", "NGN", 20000, 2000, False) is None
+    assert promoter_deal_suggestion("customers", "USD", 20000, 2000, False) is None
+    deal = promoter_deal_suggestion("customers", "NGN", 20000, 2000, True)
+    assert deal["commission_percent"] == 10 and deal["price"] == 20000 and deal["linked"] is True
+    assert "nothing unless a sale" in deal["why"]
+
+
+def test_promoter_deal_share_is_kept_between_5_and_30():
+    assert promoter_deal_suggestion("customers", "NGN", 20000, 100, False)["commission_percent"] == 5
+    assert promoter_deal_suggestion("revenue", "NGN", 20000, 50000, False)["commission_percent"] == 30
+    assert promoter_deal_suggestion("customers", "NGN", 0, 0, False)["commission_percent"] == 10
+
+
+def test_plan_includes_promoter_deal_for_sales(db_session):
+    assert _plan(db_session, 50000)["promoter_deal"]["commission_percent"] >= 5
+    assert _plan(db_session, 50000, "video_views")["promoter_deal"] is None

@@ -482,6 +482,43 @@ def _with_min_creator_share(pcts: Dict[str, float]) -> Dict[str, float]:
     return out
 
 
+PROMOTER_DEAL_OBJECTIVES = {"revenue", "customers", "sales"}
+PROMOTER_DEAL_MIN_PCT, PROMOTER_DEAL_MAX_PCT, PROMOTER_DEAL_DEFAULT_PCT = 5, 30, 10
+
+
+def promoter_deal_suggestion(objective_type: str, currency: str, aov: float, cac_ceiling: float,
+                             linked: bool) -> Optional[Dict[str, Any]]:
+    """For campaigns that sell online in Naira: suggest a BizitPay promoter deal. Promoters are paid a
+    share of each paid sale only, so it costs nothing up front and doesn't take from the budget. The
+    share is what the plan can afford per customer, kept between 5% and 30%."""
+    if objective_type not in PROMOTER_DEAL_OBJECTIVES or (currency or "").upper() != "NGN":
+        return None
+    if aov and aov > 0 and cac_ceiling and cac_ceiling > 0:
+        pct = int(round(100.0 * cac_ceiling / aov / 5.0) * 5)
+        pct = max(PROMOTER_DEAL_MIN_PCT, min(PROMOTER_DEAL_MAX_PCT, pct))
+    else:
+        pct = PROMOTER_DEAL_DEFAULT_PCT
+    price = int(round(aov)) if aov and aov > 0 else None
+    earns = f" (about ₦{price * pct / 100:,.0f} on a ₦{price:,} sale)" if price else ""
+    return {
+        "commission_percent": pct,
+        "price": price,
+        "linked": bool(linked),
+        "why": (f"Promoters on BizitPay share your product and earn {pct}% of each paid sale{earns}. "
+                "You pay nothing unless a sale comes in, and it doesn't use this budget."),
+    }
+
+
+def _bizitpay_linked(db: Session, user_id: str) -> bool:
+    try:
+        from sqlalchemy import text
+        row = db.execute(text('SELECT "bizitpayMerchantLinkId" FROM "User" WHERE id = :uid'), {"uid": user_id}).first()
+        return bool(row and row[0])
+    except Exception:
+        db.rollback()
+        return False
+
+
 def _round_money(x: float) -> float:
     return float(int(round(x / 500.0)) * 500)
 
@@ -665,6 +702,8 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         "channel_mix_ai_driven": ai_driven,
         "execution_steps": execution_steps,
         "team_roster": team_roster,
+        "promoter_deal": promoter_deal_suggestion(
+            req.objective_type, req.budget_currency, aov, cac_ceiling, _bizitpay_linked(db, req.user_id)),
         "summary": summary_text
     }
 
