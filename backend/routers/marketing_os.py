@@ -431,19 +431,92 @@ async def _run_creative_audit(gig: "WorkOrderGigDB", notes: Optional[str]) -> Di
     return result
 
 CHANNEL_CATALOG = {
-    "distributor_network":     {"label": "Distributor & Affiliate Network",     "cac_mult": 0.85},
-    "meta_ads":                {"label": "Meta Ads (Instagram & FB)",           "cac_mult": 1.05},
-    "customer_referral":       {"label": "Customer Referral Loops",             "cac_mult": 0.50},
-    "google_search":           {"label": "Google Intent & Search Ads",          "cac_mult": 1.10},
-    "influencer_partnerships": {"label": "Creator & Influencer Gigs",           "cac_mult": 0.95},
-    "email_sms_retention":     {"label": "Email & WhatsApp Sequences",          "cac_mult": 0.30},
-    "field_marketing":         {"label": "Physical Field & Event Promoters",    "cac_mult": 0.90},
-    "experimental_growth":     {"label": "Community Partnerships & SEO",        "cac_mult": 0.80},
+    "distributor_network":     {"label": "Promoters paid per sale",              "cac_mult": 0.85},
+    "meta_ads":                {"label": "Facebook and Instagram ads",           "cac_mult": 1.05},
+    "customer_referral":       {"label": "Customers bringing friends",           "cac_mult": 0.50},
+    "google_search":           {"label": "Google ads",                           "cac_mult": 1.10},
+    "influencer_partnerships": {"label": "Creators making content for you",      "cac_mult": 0.95},
+    "email_sms_retention":     {"label": "Email and WhatsApp messages",          "cac_mult": 0.30},
+    "field_marketing":         {"label": "Street promoters and events",          "cac_mult": 0.90},
+    "experimental_growth":     {"label": "Local partners and online listings",   "cac_mult": 0.80},
 }
 DEFAULT_CHANNEL_PCTS = {
-    "distributor_network": 20, "meta_ads": 22, "customer_referral": 18, "google_search": 12,
-    "influencer_partnerships": 10, "email_sms_retention": 8, "field_marketing": 5, "experimental_growth": 5,
+    "distributor_network": 15, "meta_ads": 22, "customer_referral": 10, "google_search": 8,
+    "influencer_partnerships": 30, "email_sms_retention": 5, "field_marketing": 5, "experimental_growth": 5,
 }
+
+# Paying real people is the heart of MoniGrot: at least this share of a campaign goes to creators.
+MIN_CREATOR_PCT = 30.0
+# Smallest job worth offering to a creator; smaller amounts go to ads instead.
+MIN_GIG_BUDGET = 5000.0
+
+# Who gets hired from the creators' share, per kind of campaign: (role, share of creator money, what they deliver, type).
+CREATOR_ROLES = {
+    "default": [
+        ("Video creator", 0.6, "Short videos for Instagram, TikTok and WhatsApp status", "video"),
+        ("Graphic designer", 0.4, "Pictures for your ads and posts", "design"),
+    ],
+    "video_views": [
+        ("Video editor", 0.6, "Short vertical videos with a strong opening", "video"),
+        ("Video creator", 0.4, "Film the raw videos", "video"),
+    ],
+    "software_testing": [
+        ("App tester", 1.0, "Test your app on different phones and report problems with screen recordings", "qa_test_report"),
+    ],
+}
+FIELD_ROLE = ("Street promoter", "Tell people nearby about you and hand out flyers", "copy")
+
+
+def _with_min_creator_share(pcts: Dict[str, float]) -> Dict[str, float]:
+    """Makes sure creators get at least MIN_CREATOR_PCT, scaling the other channels down to keep 100%."""
+    cur = pcts.get("influencer_partnerships", 0.0)
+    if cur >= MIN_CREATOR_PCT:
+        return pcts
+    others = {k: v for k, v in pcts.items() if k != "influencer_partnerships"}
+    rest = sum(others.values()) or 1.0
+    scale = (100.0 - MIN_CREATOR_PCT) / rest
+    out = {k: round(v * scale, 2) for k, v in others.items()}
+    out["influencer_partnerships"] = MIN_CREATOR_PCT
+    return out
+
+
+def _round_money(x: float) -> float:
+    return float(int(round(x / 500.0)) * 500)
+
+
+def _build_team(objective_type: str, budget_total: float, pcts: Dict[str, float]) -> (List[Dict[str, Any]], Dict[str, float]):
+    """
+    The people to hire, paid from the creators' (and street promoters') share of the budget, so the
+    plan never promises more than the merchant's budget. Returns the roster and the actual money per
+    people channel (money that can't fund a worthwhile job goes back to ads).
+    """
+    roster: List[Dict[str, Any]] = []
+    spent = {"influencer_partnerships": 0.0, "field_marketing": 0.0}
+
+    creator_money = budget_total * pcts.get("influencer_partnerships", 0.0) / 100.0
+    roles = CREATOR_ROLES.get(objective_type, CREATOR_ROLES["default"])
+    shares = [(r, sh, d, t) for (r, sh, d, t) in roles if creator_money * sh >= MIN_GIG_BUDGET]
+    if not shares and creator_money >= MIN_GIG_BUDGET:
+        r, _, d, t = roles[0]
+        shares = [(r, 1.0, d, t)]
+    total_share = sum(sh for _, sh, _, _ in shares) or 1.0
+    for role, sh, deliverable, dtype in shares:
+        cost = _round_money(creator_money * sh / total_share)
+        if cost >= MIN_GIG_BUDGET:
+            roster.append({"role": role, "count_needed": 1, "est_cost": cost, "deliverable": deliverable,
+                           "deliverable_type": dtype, "matched_talent": None, "talent_id": None, "rating": None})
+            spent["influencer_partnerships"] += cost
+
+    field_money = budget_total * pcts.get("field_marketing", 0.0) / 100.0
+    if objective_type not in ("software_testing", "video_views") and field_money >= MIN_GIG_BUDGET:
+        cost = _round_money(field_money)
+        role, deliverable, dtype = FIELD_ROLE
+        roster.append({"role": role, "count_needed": 1, "est_cost": cost, "deliverable": deliverable,
+                       "deliverable_type": dtype, "matched_talent": None, "talent_id": None, "rating": None})
+        spent["field_marketing"] += cost
+
+    return roster, spent
+
 
 async def _analyze_channel_mix(req: "SynthesizeStrategyRequest") -> (Dict[str, float], Dict[str, str], bool):
     """
@@ -529,75 +602,51 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         cac_ceiling = round(req.budget_total / target_cust, 2)
 
     channel_pcts, channel_reasoning, ai_driven = await _analyze_channel_mix(req)
+    channel_pcts = _with_min_creator_share(channel_pcts)
+    team_roster, people_money = _build_team(req.objective_type, req.budget_total, channel_pcts)
+
+    # Money per channel. People channels hold exactly what the hires cost; anything left over
+    # (too small for a worthwhile job) goes to Facebook and Instagram ads, so the total always
+    # equals the merchant's budget.
+    channel_money = {ch: req.budget_total * channel_pcts[ch] / 100.0 for ch in CHANNEL_CATALOG}
+    for ch, used in people_money.items():
+        leftover = channel_money[ch] - used
+        channel_money[ch] = used
+        channel_money["meta_ads"] += leftover
+    rounded = {ch: round(v) for ch, v in channel_money.items()}
+    rounded["meta_ads"] += round(req.budget_total) - sum(rounded.values())
+
+    unit_word = "testers" if req.objective_type == "software_testing" else "views" if req.objective_type == "video_views" else "customers"
     channel_mix = [
         {
-            "channel": ch, "label": meta["label"], "pct": channel_pcts[ch],
-            "budget": round(req.budget_total * channel_pcts[ch] / 100),
+            "channel": ch, "label": meta["label"],
+            "pct": round(100.0 * rounded[ch] / req.budget_total, 2) if req.budget_total else 0.0,
+            "budget": rounded[ch],
             "target_cac": round(cac_ceiling * meta["cac_mult"], 4 if req.objective_type == "video_views" else 2),
-            "projected_customers": max(1, int((req.budget_total * channel_pcts[ch] / 100) / max(0.001, cac_ceiling * meta["cac_mult"]))),
+            "projected_customers": max(0, int(rounded[ch] / max(0.001, cac_ceiling * meta["cac_mult"]))),
             "reasoning": channel_reasoning.get(ch),
         }
         for ch, meta in CHANNEL_CATALOG.items()
+        if rounded[ch] > 0
     ]
 
-    if req.objective_type == "software_testing":
-        roles_needed = [
-            ("QA Automation & Beta Tester", 2, 52000.0, "Smoke & Regression Test Suite with Loom Evidence"),
-            ("Direct Response Copywriter", 1, 18000.0, "Beta User Onboarding Guides & Bug Report Prompts"),
-            ("Marketing Data Analyst", 1, 28000.0, "Device Matrix Breakdown & Crash Analytics Dashboard"),
-            ("Paid Media Specialist", 1, 40000.0, "Targeted Developer & Tech Enthusiast Beta Recruitment"),
-            ("Affiliate & Distributor Coordinator", 1, 17000.0, "Beta Tester Pool Moderation & Verification"),
-        ]
-    elif req.objective_type == "video_views":
-        roles_needed = [
-            ("Viral Video Clipper & Hook Specialist", 2, 56000.0, "15 High-Retention 9:16 Vertical Video Cuts"),
-            ("Video Producer", 1, 35000.0, "Raw Footage Curation & Audio Master"),
-            ("Direct Response Copywriter", 1, 18000.0, "20 Scroll-Stopping Hooks & Captions"),
-            ("Motion Graphics & Animation Designer", 1, 32000.0, "Dynamic Subtitles, Sound SFX & Visual Hooks"),
-            ("Social Media Growth Specialist", 1, 16000.0, "Multi-Platform Distribution & Trend Sync"),
-        ]
-    else:
-        roles_needed = [
-            ("Brand Designer", 2, 40000.0, "6 Visual Carousel Creatives"),
-            ("Video Producer", 1, 35000.0, "12 Short-form Video Reels"),
-            ("Direct Response Copywriter", 1, 18000.0, "3 Ad Copy Angles & 4 WhatsApp Drips"),
-            ("Paid Media Specialist", 1, 40000.0, "Ad Account Architecture & Scaling"),
-            ("Field Marketing Lead", 1, 15000.0, "5 On-Ground Regional Brand Nodes"),
-        ]
-
-    talents = db.query(WorkforceTalentDB).all()
-    team_roster = []
-    for role, count, cost, deliverable in roles_needed:
-        matched = _match_talent_for_role(talents, role, req.business_category)
-        team_roster.append({
-            "role": role, "count_needed": count, "est_cost": cost,
-            "matched_talent": matched.name if matched else "Unassigned — no talent available",
-            "talent_id": matched.id if matched else None,
-            "rating": round(matched.conversion_rating / 20, 1) if matched else None,
-            "deliverable": deliverable,
-        })
-
     talent_budget = sum(t["est_cost"] for t in team_roster)
-    media_budget = req.budget_total - talent_budget
+    media_budget = round(req.budget_total - talent_budget)
     execution_steps = _plan_preview_steps(req, channel_mix, team_roster)
 
-    if req.objective_type == "software_testing":
+    cur = "₦" if req.budget_currency.upper() == "NGN" else f"{req.budget_currency} "
+    per_unit = f"{cur}{cac_ceiling:,.2f}" if req.objective_type == "video_views" else f"{cur}{cac_ceiling:,.0f}"
+    if team_roster:
+        people = ", ".join(t["role"].lower() for t in team_roster)
         summary_text = (
-            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
-            f"({'AI-analyzed for this software product' if ai_driven else 'fixed default split'}) "
-            f"with a specialized QA & developer team to recruit and verify {target_cust:,} beta testers at {req.budget_currency} {cac_ceiling:,.0f} per verified tester."
-        )
-    elif req.objective_type == "video_views":
-        summary_text = (
-            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
-            f"({'AI-analyzed for viral video reach' if ai_driven else 'fixed default split'}) "
-            f"with a viral video clipping and hook team to generate {target_cust:,} organic & paid video views at {req.budget_currency} {cac_ceiling:,.2f} per view."
+            f"Grot plans to use your {cur}{req.budget_total:,.0f} like this: {cur}{talent_budget:,.0f} to pay creators "
+            f"({people}) and {cur}{media_budget:,.0f} for ads and promotion, aiming for about {target_cust:,} {unit_word}. "
+            f"That's about {per_unit} per {unit_word[:-1]}."
         )
     else:
         summary_text = (
-            f"Grot will deploy {req.budget_currency} {req.budget_total:,.0f} across {len(channel_mix)} channels "
-            f"({'AI-analyzed for this business' if ai_driven else 'fixed default split — AI analysis unavailable'}) "
-            f"with a 5-person specialist team to acquire {target_cust:,} customers at {req.budget_currency} {cac_ceiling:,.0f} max CAC."
+            f"Your {cur}{req.budget_total:,.0f} is small for hiring, so Grot plans to put it all into ads and promotion, "
+            f"aiming for about {target_cust:,} {unit_word} (about {per_unit} each). Add more budget to hire creators."
         )
 
     return {
@@ -808,7 +857,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
             project_id=project.id,
             user_id=req.user_id,
             title=f"{member.get('deliverable', 'Creative Task')} - {member.get('role')}",
-            deliverable_type="video" if "Video" in member.get("role", "") else "design" if "Designer" in member.get("role", "") else "copy",
+            deliverable_type=member.get("deliverable_type") or ("video" if "video" in member.get("role", "").lower() else "design" if "design" in member.get("role", "").lower() else "copy"),
             role_needed=member.get("role", "Specialist"),
             brief=f"Deliverable required for project: {project.title}. Expected output: {member.get('deliverable')}.",
             budget=float(member.get("est_cost", 20000.0)),
@@ -864,7 +913,7 @@ async def create_marketing_project(req: CreateProjectRequest, db: Session = Depe
         "title": project.title,
         "current_stage": project.current_stage,
         "cac_ceiling": project.cac_ceiling,
-        "message": "Project initiated. Work orders dispatched to talent network. Approval gates active."
+        "message": "Campaign started. Jobs are posted for creators, and anything that costs money waits for your approval."
     }
 
 @router.get("/projects/{user_id}")
