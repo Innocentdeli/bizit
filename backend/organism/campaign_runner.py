@@ -279,15 +279,20 @@ async def _launch_ads(db: Session, project, step) -> bool:
 MESSAGE_KINDS = ("email_customers", "facebook_post")
 
 
-def _merchant_workspace(db: Session, user_id: str) -> Optional[str]:
-    """The merchant's active workspace, only if they own it or are an active member (as the web app checks)."""
+# Workspace roles that may use customers / marketing channels (the web app's src/lib/workspace-access.ts).
+CUSTOMER_ROLES = ("admin", "sales_agent")
+CHANNEL_ROLES = ("admin", "media_buyer")
+
+
+def _merchant_workspace(db: Session, user_id: str, roles: tuple) -> Optional[str]:
+    """The merchant's active workspace, only if they own it or are an active member whose role is in `roles`."""
     try:
         with db.begin_nested():
             row = db.execute(text(
                 'SELECT w.id FROM "User" u JOIN "Workspace" w ON w.id = u."activeWorkspaceId" '
                 'WHERE u.id = :u AND (w."ownerId" = :u OR EXISTS (SELECT 1 FROM "WorkspaceMember" m '
-                'WHERE m."workspaceId" = w.id AND m."userId" = :u AND m.status = \'active\'))'
-            ), {"u": user_id}).first()
+                'WHERE m."workspaceId" = w.id AND m."userId" = :u AND m.status = \'active\' AND m.role = ANY(:roles)))'
+            ), {"u": user_id, "roles": list(roles)}).first()
         return row[0] if row else None
     except Exception:
         return None
@@ -295,7 +300,7 @@ def _merchant_workspace(db: Session, user_id: str) -> Optional[str]:
 
 def email_recipient_count(db: Session, user_id: str) -> int:
     """CRM contacts the web app would email for this merchant: has an email, hasn't unsubscribed."""
-    ws = _merchant_workspace(db, user_id)
+    ws = _merchant_workspace(db, user_id, CUSTOMER_ROLES)
     scope = ('("workspaceId" = :ws OR ("workspaceId" IS NULL AND "assigneeId" = :u))' if ws
              else '"assigneeId" = :u')
     try:
@@ -310,7 +315,7 @@ def email_recipient_count(db: Session, user_id: str) -> int:
 
 
 def facebook_page_connected(db: Session, user_id: str) -> bool:
-    ws = _merchant_workspace(db, user_id)
+    ws = _merchant_workspace(db, user_id, CHANNEL_ROLES)
     if not ws:
         return False
     try:
