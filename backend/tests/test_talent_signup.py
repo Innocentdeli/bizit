@@ -32,7 +32,7 @@ async def test_apply_creates_pending_review_application_for_new_email():
         result = await apply_as_talent(req, db)
 
         assert result["status"] == "applied"
-        assert result["talent"]["availability"] == "pending_review"
+        assert result["talent"]["availability"] == "available"  # creators start without a review
     finally:
         db.close()
 

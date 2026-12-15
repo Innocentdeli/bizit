@@ -112,6 +112,7 @@ class WorkOrderGigDB(Base):
     reminders_sent = Column(Integer, default=0)          # 0-3: day 3, 7 and 12 reminders
     admin_review_at = Column(DateTime, nullable=True)    # passed the 14-day deadline; in MoniGrot's review queue
     decided_by = Column(String, nullable=True)           # merchant | admin:<user id>
+    claimed_at = Column(DateTime, nullable=True)         # when a creator took the job (released if nothing is submitted in time)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -265,7 +266,8 @@ def _ensure_schema_migrations():
         gig_cols = {c["name"] for c in inspector.get_columns("marketing_os_gigs")}
         for col, col_t in [("dispute_status", "VARCHAR DEFAULT 'none'"), ("dispute_reason", "TEXT"), ("arbitration_verdict", "TEXT"),
                            ("review_started_at", "TIMESTAMP"), ("reminders_sent", "INTEGER DEFAULT 0"),
-                           ("admin_review_at", "TIMESTAMP"), ("decided_by", "VARCHAR")]:
+                           ("admin_review_at", "TIMESTAMP"), ("decided_by", "VARCHAR"),
+                           ("claimed_at", "TIMESTAMP")]:
             if col not in gig_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_gigs ADD COLUMN {col} {col_t}"))
@@ -1320,7 +1322,7 @@ async def apply_as_talent(req: ApplyAsTalentRequest, db: Session = Depends(get_d
         capability_scores=json.dumps(scores),
         reliability_score=80.0, conversion_rating=80.0, completed_gigs=0,
         languages=req.languages or "English", location=req.location or "Nigeria",
-        daily_rate=req.daily_rate or 15000.0, availability="pending_review",
+        daily_rate=req.daily_rate or 15000.0, availability="available",
     )
     db.add(talent)
     db.commit()
@@ -1469,6 +1471,68 @@ async def submit_gig_deliverable(gig_id: str, req: SubmitGigRequest, db: Session
     db.commit()
     return {"status": "submitted", "gig_id": gig.id, "gig_status": gig.status, "ai_audit": audit}
 
+# Creators start without a review. To keep jobs moving, new creators hold at most 2 jobs at a time,
+# and a job goes back to Find work if nothing is submitted within CLAIM_WINDOW_DAYS of taking it.
+NEW_CREATOR_ACTIVE_JOBS = 2
+EXPERIENCED_CREATOR_ACTIVE_JOBS = 5
+EXPERIENCED_AFTER_APPROVED_JOBS = 3
+CLAIM_WINDOW_DAYS = 5
+ACTIVE_JOB_STATUSES = ("in_progress", "revision_requested")
+
+
+def creator_job_load(db: Session, talent_id: str) -> (int, int):
+    """(jobs the creator is working on now, how many they may hold)."""
+    active = db.query(WorkOrderGigDB).filter(
+        WorkOrderGigDB.assigned_talent_id == talent_id, WorkOrderGigDB.status.in_(ACTIVE_JOB_STATUSES)
+    ).count()
+    approved = db.query(WorkOrderGigDB).filter(
+        WorkOrderGigDB.assigned_talent_id == talent_id, WorkOrderGigDB.status == "merchant_approved"
+    ).count()
+    limit = EXPERIENCED_CREATOR_ACTIVE_JOBS if approved >= EXPERIENCED_AFTER_APPROVED_JOBS else NEW_CREATOR_ACTIVE_JOBS
+    return active, limit
+
+
+def release_stale_claims(db: Session, now: Optional[datetime] = None) -> int:
+    """Puts jobs back in Find work when the creator who took them submitted nothing in time."""
+    now = now or datetime.utcnow()
+    released = 0
+    gigs = db.query(WorkOrderGigDB).filter(
+        WorkOrderGigDB.status == "in_progress",
+        WorkOrderGigDB.assigned_talent_id.isnot(None),
+        WorkOrderGigDB.deliverable_url.is_(None),
+    ).all()
+    for gig in gigs:
+        if gig.claimed_at is None:
+            gig.claimed_at = now  # taken before this rule existed: the clock starts now
+            continue
+        if now - gig.claimed_at < timedelta(days=CLAIM_WINDOW_DAYS):
+            continue
+        talent = db.query(WorkforceTalentDB).filter(WorkforceTalentDB.id == gig.assigned_talent_id).first()
+        gig.assigned_talent_id = None
+        gig.status = "open"
+        gig.claimed_at = None
+        released += 1
+        if talent and talent.email:
+            try:
+                from sqlalchemy import text as _sql
+                from routers.marketing_network import _create_notification
+                with db.begin_nested():
+                    row = db.execute(_sql('SELECT id FROM "User" WHERE lower(email) = lower(:e) LIMIT 1'),
+                                     {"e": talent.email}).first()
+                if row:
+                    _create_notification(
+                        db, row[0], "Job released",
+                        f"\"{gig.title}\" went back to Find work because nothing was submitted within "
+                        f"{CLAIM_WINDOW_DAYS} days. You can take it again if it's still open.",
+                        notif_type="warning", role="creator", link_url="/portal/creator/gigs",
+                    )
+            except Exception as e:
+                logger.info(f"[marketing_os] release notice skipped: {e}")
+    if released or gigs:
+        db.flush()
+    return released
+
+
 @router.post("/gig/{gig_id}/claim", dependencies=[Depends(require_internal_caller)])
 async def claim_work_order_gig(gig_id: str, req: ClaimGigRequest, db: Session = Depends(get_db)):
     gig = db.query(WorkOrderGigDB).filter(WorkOrderGigDB.id == gig_id).first()
@@ -1483,6 +1547,17 @@ async def claim_work_order_gig(gig_id: str, req: ClaimGigRequest, db: Session = 
         raise HTTPException(status_code=409, detail="This gig is already claimed by another specialist.")
     if gig.status not in ("open", "in_progress", None):
         raise HTTPException(status_code=409, detail="This gig is no longer open.")
+
+    if gig.assigned_talent_id != talent.id:
+        active, limit = creator_job_load(db, talent.id)
+        if active >= limit:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"You can work on {limit} jobs at a time"
+                        + (" while you're new" if limit == NEW_CREATOR_ACTIVE_JOBS else "")
+                        + ". Finish one before taking another."),
+            )
+        gig.claimed_at = datetime.utcnow()
 
     gig.assigned_talent_id = talent.id
     gig.status = "in_progress"

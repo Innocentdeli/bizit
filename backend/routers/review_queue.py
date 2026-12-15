@@ -163,9 +163,13 @@ def run_review_deadlines(db: Session) -> Dict[str, Any]:
             gig.reminders_sent = level
             reminded += 1
 
+    # Jobs a creator took but never delivered go back to Find work.
+    from routers.marketing_os import release_stale_claims
+    released = release_stale_claims(db, now)
+
     db.commit()
     return {
-        "ok": True, "processed": paid, "reminded": reminded, "sent_to_team": to_team,
+        "ok": True, "processed": paid, "reminded": reminded, "sent_to_team": to_team, "jobs_released": released,
         "total_amount_released": round(paid_total, 2), "timestamp": now.isoformat(),
     }
 
