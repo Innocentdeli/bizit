@@ -286,6 +286,8 @@ async def advance_project(db: Session, project) -> int:
         elif step.kind == "optimize":
             changed += await learn(db, project, step)
 
+    from organism.promoter_deal_results import sync_promoter_sales
+    changed += await sync_promoter_sales(db, project)
     results = measure_project(db, project)
     if _progress_pct(project, results) >= 100 and project.status == "active":
         project.status = "completed"

@@ -52,6 +52,7 @@ class MarketingProjectDB(Base):
     results_updated_at = Column(DateTime, nullable=True)
     destination_url = Column(String, nullable=True)  # where customers go (shop or WhatsApp link): used for ads and bounties
     learning_json = Column(Text, nullable=True)      # what the learning loop found (organism/campaign_learning.py)
+    promoter_sales_json = Column(Text, nullable=True)  # promoter deal sales (organism/promoter_deal_results.py)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -241,7 +242,8 @@ def _ensure_schema_migrations():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_marketing_os_projects_goal_id ON marketing_os_projects (goal_id)"))
 
         for col, col_t in [("results_json", "TEXT"), ("results_updated_at", "TIMESTAMP"),
-                           ("destination_url", "VARCHAR"), ("learning_json", "TEXT")]:
+                           ("destination_url", "VARCHAR"), ("learning_json", "TEXT"),
+                           ("promoter_sales_json", "TEXT")]:
             if col not in project_cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE marketing_os_projects ADD COLUMN {col} {col_t}"))
@@ -801,13 +803,24 @@ def measure_project(db: Session, project: "MarketingProjectDB") -> Dict[str, Any
     creator_customers = sum(1 for c in released if (c.sale_amount or 0) > 0)
     creator_revenue = sum(c.sale_amount or 0.0 for c in released)
 
+    # Promoter deal sales (BizitPay Deal Network). Promoters are paid out of those sales, not
+    # the budget, so their earnings are shown apart from "spent" but count as a cost per customer.
+    from organism.promoter_deal_results import stored_totals
+    promo = stored_totals(project)
+    promo_customers = int(promo["customers"] or 0)
+    promo_revenue = float(promo["revenue"] or 0.0)
+    promo_commission = float(promo["commission"] or 0.0)
+
     spent = round(ad_spend + gig_spend + creator_spend, 2)
-    customers = int(round(ad_customers)) + creator_customers
+    customers = int(round(ad_customers)) + creator_customers + promo_customers
     results = {
         "spent": {"ads": round(ad_spend, 2), "creators": round(creator_spend, 2), "gigs": round(gig_spend, 2), "total": spent},
-        "customers": {"ads": int(round(ad_customers)), "creators": creator_customers, "total": customers},
-        "revenue": {"ads": round(ad_revenue, 2), "creators": round(creator_revenue, 2), "total": round(ad_revenue + creator_revenue, 2)},
-        "cost_per_customer": round(spent / customers, 2) if customers else None,
+        "customers": {"ads": int(round(ad_customers)), "creators": creator_customers, "promoters": promo_customers,
+                      "total": customers},
+        "revenue": {"ads": round(ad_revenue, 2), "creators": round(creator_revenue, 2), "promoters": round(promo_revenue, 2),
+                    "total": round(ad_revenue + creator_revenue + promo_revenue, 2)},
+        "promoter_commission": round(promo_commission, 2),
+        "cost_per_customer": round((spent + promo_commission) / customers, 2) if customers else None,
         "ads_updated_at": max(synced).isoformat() if synced else None,
         "ads_running": len(deps),
     }

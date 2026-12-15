@@ -87,3 +87,13 @@ async def fund_from_balance(deal_id: str, milestone_id: str) -> Dict[str, Any]:
 
 async def release(deal_id: str, milestone_id: str) -> Dict[str, Any]:
     return await _call("POST", f"/escrow/deals/{deal_id}/milestones/{milestone_id}/release")
+
+
+# ─── Deal Network: deals a merchant posted through MoniGrot (merchant link) ───
+
+async def list_merchant_deals(link_id: str) -> Any:
+    return await _call("GET", f"/merchant-links/{quote(link_id, safe='')}/deals")
+
+
+async def list_deal_sales(link_id: str, deal_id: str) -> Any:
+    return await _call("GET", f"/merchant-links/{quote(link_id, safe='')}/deals/{quote(deal_id, safe='')}/sales")

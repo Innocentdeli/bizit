@@ -78,7 +78,7 @@ def test_results_add_up_from_real_sources_only(db_session):
     d = _detail(db_session, user, p.id)
     r = d["results"]
     assert r["spent"] == {"ads": 30000.0, "creators": 3000.0, "gigs": 15000.0, "total": 48000.0}
-    assert r["customers"] == {"ads": 12, "creators": 1, "total": 13}
+    assert r["customers"] == {"ads": 12, "creators": 1, "promoters": 0, "total": 13}
     assert r["revenue"]["total"] == 115000.0
     assert r["cost_per_customer"] == round(48000 / 13, 2)
     assert d["budget_spent"] == 48000.0 and d["acquired_count"] == 13 and d["progress_pct"] == 13.0
@@ -144,3 +144,15 @@ def test_a_failed_or_test_sync_never_writes_numbers(db_session, monkeypatch):
         platform_campaign_id=dep.platform_campaign_id, access_token="real_token"), db_session))
     db_session.expire_all()
     assert db_session.get(AdDeploymentDB, dep.id).spend == 5000.0  # last real numbers kept
+
+
+def test_promoter_deal_sales_count_but_are_not_budget_spend(db_session):
+    import json as _json
+    user, p = _project(db_session)
+    p.promoter_sales_json = _json.dumps({"customers": 2, "revenue": 16000, "commission": 1600, "fetched_at": "x"})
+    db_session.commit()
+    r = _detail(db_session, user, p.id)["results"]
+    assert r["customers"]["promoters"] == 2 and r["customers"]["total"] == 2
+    assert r["revenue"]["promoters"] == 16000 and r["revenue"]["total"] == 16000
+    assert r["spent"]["total"] == 0  # promoters are paid out of the sales, not the budget
+    assert r["promoter_commission"] == 1600 and r["cost_per_customer"] == 800
