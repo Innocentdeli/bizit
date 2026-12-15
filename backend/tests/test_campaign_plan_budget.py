@@ -7,7 +7,8 @@ import pytest
 import routers.marketing_os as mos
 from routers.marketing_os import (
     DEFAULT_CHANNEL_PCTS, MIN_CREATOR_PCT, MIN_GIG_BUDGET, SynthesizeStrategyRequest,
-    _build_team, _with_min_creator_share, promoter_deal_suggestion, synthesize_strategy,
+    SPENDING_CHANNELS, _build_team, _spending_only, _with_min_creator_share, promoter_deal_suggestion,
+    synthesize_strategy,
 )
 
 
@@ -55,13 +56,29 @@ def test_fifty_thousand_hires_a_creator(db_session):
     plan = _plan(db_session, 50000)
     roles = [t["role"] for t in plan["team_roster"]]
     assert "Video creator" in roles
-    assert plan["talent_budget"] == pytest.approx(15000, abs=500)  # 30% of 50k
+    # The default split's creator share (30 of the 65 points that go to spending channels) of 50k
+    assert plan["talent_budget"] == pytest.approx(50000 * 30 / 65, abs=500)
 
 
 def test_creators_get_at_least_minimum_share(db_session):
     plan = _plan(db_session, 200000, mix=_low_creator_mix)
     creators = next(c for c in plan["channel_mix"] if c["channel"] == "influencer_partnerships")
     assert creators["budget"] >= 200000 * MIN_CREATOR_PCT / 100 - 1000
+
+
+def test_budget_only_goes_to_channels_that_spend_it(db_session):
+    plan = _plan(db_session, 500000)
+    assert {c["channel"] for c in plan["channel_mix"]} <= set(SPENDING_CHANNELS)
+    titles = [s["title"] for s in plan["execution_steps"]]
+    assert "Email your customers" in titles and "Post on your Facebook Page" in titles
+
+
+def test_spending_only_moves_free_channels_share():
+    out = _spending_only({"meta_ads": 20.0, "influencer_partnerships": 30.0, "email_sms_retention": 50.0,
+                          "google_search": 0.0, "field_marketing": 0.0})
+    assert out["email_sms_retention"] == 0.0
+    assert out["meta_ads"] == pytest.approx(40.0) and out["influencer_partnerships"] == pytest.approx(60.0)
+    assert _spending_only({"email_sms_retention": 100.0})["meta_ads"] == 100.0
 
 
 def test_min_creator_share_keeps_total_100():

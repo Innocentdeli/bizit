@@ -72,7 +72,8 @@ def test_plan_has_only_real_steps(db_session):
                                   brief="b", budget=10000.0, deadline="2027-01-31", status="open"))
     db_session.commit()
     kinds = [s.kind for s in ensure_plan(db_session, p)]
-    assert kinds == ["fund_bounty", "hire_creators", "review_work", "launch_ads", "optimize"]
+    assert kinds == ["fund_bounty", "hire_creators", "review_work", "promoter_deal", "email_customers",
+                     "facebook_post", "launch_ads", "optimize"]
 
 
 async def test_ads_step_waits_for_connection_then_link_then_prepares_request(db_session, monkeypatch):

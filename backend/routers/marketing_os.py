@@ -480,6 +480,23 @@ CREATOR_ROLES = {
 FIELD_ROLE = ("Street promoter", "Tell people nearby about you and hand out flyers", "copy")
 
 
+# Channels the budget can actually be spent on. Promoters are paid from each sale (BizitPay deal) and
+# emails and Page posts cost nothing, so those run as free steps instead of taking budget; customer
+# referrals and local listings can't be carried out yet. Their share goes to the spending channels.
+SPENDING_CHANNELS = ("meta_ads", "google_search", "influencer_partnerships", "field_marketing")
+
+
+def _spending_only(pcts: Dict[str, float]) -> Dict[str, float]:
+    """Moves the share of channels that don't use the budget onto the spending channels, in proportion."""
+    spend = {k: max(0.0, pcts.get(k, 0.0)) for k in SPENDING_CHANNELS}
+    total = sum(spend.values())
+    if total <= 0:
+        return {**{k: 0.0 for k in pcts}, "meta_ads": 100.0}
+    out = {k: 0.0 for k in pcts}
+    out.update({k: round(v * 100.0 / total, 2) for k, v in spend.items()})
+    return out
+
+
 def _with_min_creator_share(pcts: Dict[str, float]) -> Dict[str, float]:
     """Makes sure creators get at least MIN_CREATOR_PCT, scaling the other channels down to keep 100%."""
     cur = pcts.get("influencer_partnerships", 0.0)
@@ -652,7 +669,7 @@ async def synthesize_strategy(req: SynthesizeStrategyRequest, db: Session = Depe
         cac_ceiling = round(req.budget_total / target_cust, 2)
 
     channel_pcts, channel_reasoning, ai_driven = await _analyze_channel_mix(req)
-    channel_pcts = _with_min_creator_share(channel_pcts)
+    channel_pcts = _with_min_creator_share(_spending_only(channel_pcts))
     team_roster, people_money = _build_team(req.objective_type, req.budget_total, channel_pcts)
 
     # Money per channel. People channels hold exactly what the hires cost; anything left over
@@ -722,7 +739,7 @@ def _plan_preview_steps(req: "SynthesizeStrategyRequest", channel_mix: List[Dict
                         team_roster: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The steps the campaign runner will really carry out (organism/campaign_runner.py)."""
     cur = req.budget_currency
-    ads = round(sum(ch["budget"] for ch in channel_mix if ch["channel"] in ("meta_ads", "google_ads", "tiktok_ads")))
+    ads = round(sum(ch["budget"] for ch in channel_mix if ch["channel"] in ("meta_ads", "google_search", "google_ads", "tiktok_ads")))
     jobs = sum(int(t.get("count_needed") or 1) for t in team_roster)
     steps = [("RESOURCE", "Add money for creator sales",
               "Creators promote your product with their own link. They're paid for sales you approve, from money you add.")]
@@ -730,6 +747,13 @@ def _plan_preview_steps(req: "SynthesizeStrategyRequest", channel_mix: List[Dict
         steps += [("RESOURCE", f"Get creators for {jobs} jobs",
                    "Jobs are posted for creators to take: " + ", ".join(t["role"] for t in team_roster) + "."),
                   ("CREATE", "Review the creators' work", "You approve each piece of work before the creator is paid.")]
+    if req.objective_type in PROMOTER_DEAL_OBJECTIVES and (cur or "").upper() == "NGN":
+        steps.append(("RESOURCE", "Let promoters sell it for you",
+                      "Create a promoter deal on BizitPay. Promoters earn a share of each paid sale; it doesn't use this budget."))
+    steps += [("EXECUTE", "Email your customers",
+               "Grot writes an email to the customers in your CRM. It's only sent after you approve it, and never to anyone who unsubscribed."),
+              ("EXECUTE", "Post on your Facebook Page",
+               "If your Facebook Page is connected, Grot writes a post. It's only posted after you approve it.")]
     if ads > 0:
         steps.append(("EXECUTE", "Run ads",
                       f"Grot prepares an ad (up to {cur} {ads:,.0f}) once your ad account is connected. It only runs after you approve it."))
@@ -1160,6 +1184,67 @@ async def resolve_approval_gate(gate_id: str, req: ResolveGateRequest, db: Sessi
         "status": "success", "gate_id": gate.id, "new_status": gate.status,
         "action_type": gate.action_type, "project_id": gate.project_id,
     }
+
+
+class GateCarriedOutRequest(BaseModel):
+    requester_user_id: str
+    ok: bool
+    summary: str = Field(default="", max_length=300)  # merchant-facing: "Sent to 42 customers." / why it failed
+
+
+MESSAGE_GATE_TYPES = ("email_customers", "facebook_post")
+
+
+class GateClaimRequest(BaseModel):
+    requester_user_id: str
+
+
+@router.post("/gate/{gate_id}/carried-out", dependencies=[Depends(require_internal_caller)])
+async def gate_carried_out(gate_id: str, req: GateCarriedOutRequest, db: Session = Depends(get_db)):
+    """The web app sent an approved email or Page post (or couldn't). A failure hands the approval back,
+    with the reason, so the merchant can approve it again once it's fixed. Only the first report counts."""
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
+    if not gate or gate.user_id != req.requester_user_id or gate.action_type not in MESSAGE_GATE_TYPES:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if gate.status != "approved" or gate.consumed_at is not None:
+        raise HTTPException(status_code=409, detail="This approval has already been used.")
+    details = _gate_details(gate) or {}
+    details.pop("sending_at", None)
+    if req.ok:
+        gate.consumed_at = datetime.utcnow()
+        details["result"] = req.summary or None
+        details.pop("last_error", None)
+    else:
+        gate.status = "pending_merchant"
+        gate.decided_by = None
+        gate.reviewed_at = None
+        details["last_error"] = req.summary or "Something went wrong."
+    gate.details = json.dumps(details)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/gate/{gate_id}/claim-send", dependencies=[Depends(require_internal_caller)])
+async def gate_claim_send(gate_id: str, req: GateClaimRequest, db: Session = Depends(get_db)):
+    """Marks an approved email/post as being sent, so two requests can't send it twice.
+    Returns what was approved. Released by /carried-out."""
+    gate = db.query(ApprovalGateDB).filter(ApprovalGateDB.id == gate_id).with_for_update().first()
+    if not gate or gate.user_id != req.requester_user_id or gate.action_type not in MESSAGE_GATE_TYPES:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    if gate.status != "approved" or gate.consumed_at is not None:
+        raise HTTPException(status_code=409, detail="This approval has already been used.")
+    details = _gate_details(gate) or {}
+    try:
+        started = datetime.fromisoformat(details["sending_at"]) if details.get("sending_at") else None
+    except (TypeError, ValueError):
+        started = None
+    if started and datetime.utcnow() - started < timedelta(minutes=15):  # older claims: the send crashed
+        raise HTTPException(status_code=409, detail="This is already being sent.")
+    details["sending_at"] = datetime.utcnow().isoformat()
+    gate.details = json.dumps(details)
+    db.commit()
+    details.pop("sending_at", None)
+    return {"ok": True, "action_type": gate.action_type, "project_id": gate.project_id, "details": details}
 
 def _clean_destination(url: Optional[str]) -> Optional[str]:
     url = (url or "").strip()
